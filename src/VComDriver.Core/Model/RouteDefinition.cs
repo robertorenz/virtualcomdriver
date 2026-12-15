@@ -33,10 +33,44 @@ public sealed class ProvisionedPair
     public string InternalPort { get; set; } = "";
 }
 
+public enum PrintTarget
+{
+    /// <summary>A Windows print queue (any printer with a driver).</summary>
+    WindowsPrinter,
+    /// <summary>A USB printer port (USB001...) written to directly, without a driver or queue. Always raw.</summary>
+    UsbPort,
+    /// <summary>A COM port (real or USB-serial adapter); data is passed through immediately in both directions.</summary>
+    SerialPort,
+}
+
 public sealed class PrinterOptions
 {
+    public PrintTarget Target { get; set; } = PrintTarget.WindowsPrinter;
+
+    /// <summary>Windows printer name (Target = WindowsPrinter).</summary>
     public string PrinterName { get; set; } = "";
+
+    /// <summary>USB printer port, e.g. USB001 (Target = UsbPort).</summary>
+    public string UsbPort { get; set; } = "";
+
+    /// <summary>COM port the printer is attached to (Target = SerialPort); line settings in RouteDefinition.SourceSettings.</summary>
+    public string SerialPort { get; set; } = "";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string TargetLabel => Target switch
+    {
+        PrintTarget.UsbPort => $"{UsbPort} (USB direct)",
+        PrintTarget.SerialPort => SerialPort,
+        _ => PrinterName,
+    };
+
     public PrintMode Mode { get; set; } = PrintMode.Text;
+
+    /// <summary>Receipt printers (ESC/POS): feed and cut the paper after each job (raw and USB targets).</summary>
+    public bool CutAfterJob { get; set; }
+
+    /// <summary>Lines fed before the cut, so the last printed line clears the cutter.</summary>
+    public int FeedLinesBeforeCut { get; set; } = 4;
 
     /// <summary>A print job ends after this many milliseconds without new data.</summary>
     public int IdleTimeoutMs { get; set; } = 1500;
@@ -98,7 +132,7 @@ public sealed class RouteDefinition
         RouteKind.Pair => $"{PortA} ⇄ {PortB}",
         RouteKind.Split => $"{SourcePort} → {string.Join(", ", VirtualPorts)}",
         RouteKind.Join => $"{string.Join(" + ", SourcePorts)} → {VirtualPorts.FirstOrDefault()}",
-        RouteKind.Printer => $"{VirtualPorts.FirstOrDefault()} → {Printer.PrinterName}",
+        RouteKind.Printer => $"{VirtualPorts.FirstOrDefault()} → {Printer.TargetLabel}",
         _ => "",
     };
 

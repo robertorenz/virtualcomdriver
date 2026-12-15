@@ -31,7 +31,16 @@ public sealed class PrinterRuntime : RouteRuntime
 
     protected override void OnStart()
     {
-        if (!IsPrinterInstalled(Options.PrinterName))
+        string? startNote = null;
+        if (Options.Target == PrintTarget.UsbPort)
+        {
+            // A USB printer may be switched off when the route starts; jobs fail until it is back.
+            if (UsbPrinterPorts.Find(Options.UsbPort) is null)
+            {
+                startNote = $"{Options.UsbPort} is not connected right now.";
+            }
+        }
+        else if (!IsPrinterInstalled(Options.PrinterName))
         {
             throw new InvalidOperationException($"The printer \"{Options.PrinterName}\" is not installed.");
         }
@@ -49,6 +58,11 @@ public sealed class PrinterRuntime : RouteRuntime
         _endpoint.SetRts(true);
         _endpoint.SetDtr(true);
         _endpoint.DataReceived += OnData;
+
+        if (startNote is not null)
+        {
+            Task.Run(() => SetDetail(startNote));
+        }
     }
 
     protected override void OnStop()
@@ -82,7 +96,7 @@ public sealed class PrinterRuntime : RouteRuntime
             _idleTimer?.Change(Math.Max(100, Options.IdleTimeoutMs), Timeout.Infinite);
         }
 
-        Publish(source.DisplayName, $"Printer: {Options.PrinterName}", data);
+        Publish(source.DisplayName, $"Printer: {Options.TargetLabel}", data);
     }
 
     private void FlushBuffer()
@@ -108,9 +122,13 @@ public sealed class PrinterRuntime : RouteRuntime
             var docName = $"{Definition.Name} - job {Interlocked.Increment(ref _jobNumber)}";
             try
             {
-                if (Options.Mode == PrintMode.Raw)
+                if (Options.Target == PrintTarget.UsbPort)
                 {
-                    RawPrinter.Send(Options.PrinterName, docName, job);
+                    await UsbPrinterPorts.SendAsync(Options.UsbPort, WithCut(job), TimeSpan.FromSeconds(60));
+                }
+                else if (Options.Mode == PrintMode.Raw)
+                {
+                    RawPrinter.Send(Options.PrinterName, docName, WithCut(job));
                 }
                 else
                 {
@@ -131,6 +149,9 @@ public sealed class PrinterRuntime : RouteRuntime
             }
         }
     }
+
+    private byte[] WithCut(byte[] job) =>
+        Options.CutAfterJob ? EscPos.AppendFeedAndCut(job, Options.FeedLinesBeforeCut) : job;
 
     public static bool IsPrinterInstalled(string name) =>
         !string.IsNullOrWhiteSpace(name)

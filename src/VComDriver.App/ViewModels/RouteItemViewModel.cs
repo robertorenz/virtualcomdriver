@@ -24,7 +24,12 @@ public sealed class RouteItemViewModel : ObservableObject
         RouteKind.Pair => Definition.MonitorTraffic ? "Port pair, monitored" : "Port pair",
         RouteKind.Split => "Split port",
         RouteKind.Join => "Joined ports",
-        RouteKind.Printer => Definition.Printer.Mode == PrintMode.Raw ? "Printer port, raw" : "Printer port, text",
+        RouteKind.Printer => Definition.Printer.Target switch
+        {
+            PrintTarget.UsbPort => "Printer port, USB direct",
+            PrintTarget.SerialPort => "Printer port, serial",
+            _ => Definition.Printer.Mode == PrintMode.Raw ? "Printer port, raw" : "Printer port, text",
+        },
         _ => "",
     };
 

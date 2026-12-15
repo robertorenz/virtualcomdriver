@@ -130,25 +130,79 @@
 
                     <!-- ===== Printer ===== -->
                     <StackPanel Visibility="{Binding IsPrinter, Converter={StaticResource BoolToVisibility}}">
-                        <Grid Margin="0,0,0,16">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="2*"/>
-                                <ColumnDefinition Width="16"/>
-                                <ColumnDefinition/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock Text="Windows printer" Style="{StaticResource FieldLabel}"/>
-                                <ComboBox ItemsSource="{Binding Printers}" SelectedItem="{Binding PrinterName}"/>
-                            </StackPanel>
-                            <StackPanel Grid.Column="2">
-                                <TextBlock Text="Print mode" Style="{StaticResource FieldLabel}"/>
-                                <ComboBox ItemsSource="{Binding PrintModes}" SelectedItem="{Binding PrintMode}"/>
-                            </StackPanel>
-                        </Grid>
-                        <TextBlock Style="{StaticResource FieldHint}" Margin="0,-10,0,16"
-                                   Text="Text: output is rendered as plain text, so it works on any printer. Raw: bytes go to the printer unchanged, for printers that understand the application's printer language (ESC/P, ESC/POS, PCL, ZPL)."/>
+                        <StackPanel Style="{StaticResource Section}">
+                            <TextBlock Text="Print to" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox ItemsSource="{Binding PrintTargets}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                      SelectedValue="{Binding PrintTarget}"/>
+                        </StackPanel>
 
-                        <Grid Margin="0,0,0,16">
+                        <!-- USB direct -->
+                        <StackPanel Style="{StaticResource Section}" Visibility="{Binding IsUsbTarget, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="USB printer port" Style="{StaticResource FieldLabel}"/>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Command="{Binding RefreshUsbPortsCommand}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE72C;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,7,0"/>
+                                        <TextBlock Text="Refresh"/>
+                                    </StackPanel>
+                                </Button>
+                                <ComboBox ItemsSource="{Binding UsbPorts}" DisplayMemberPath="Display" SelectedItem="{Binding SelectedUsbPort}"/>
+                            </DockPanel>
+                            <TextBlock Style="{StaticResource FieldHint}"
+                                       Text="Bytes go straight to the printer over USB, with no Windows driver or print queue. Use this for receipt and label printers (ESC/POS): the application's text and commands arrive unchanged, in the printer's own character set. If the list is empty, switch the printer on and click Refresh."/>
+                            <DockPanel Margin="0,10,0,0">
+                                <Button DockPanel.Dock="Left" Style="{StaticResource SecondaryButton}" Command="{Binding TestPrintCommand}" VerticalAlignment="Top">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE749;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,7,0"/>
+                                        <TextBlock Text="Print test receipt"/>
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock Text="{Binding TestResult}" TextWrapping="Wrap" FontSize="12.5" Margin="12,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{StaticResource DangerBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding TestSucceeded}" Value="True">
+                                                    <Setter Property="Foreground" Value="{StaticResource SuccessBrush}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </DockPanel>
+                        </StackPanel>
+
+                        <!-- Serial target -->
+                        <StackPanel Style="{StaticResource Section}" Visibility="{Binding IsSerialTarget, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="Printer's COM port" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox ItemsSource="{Binding ExistingPorts}" SelectedItem="{Binding SerialTargetPort}" Width="200" HorizontalAlignment="Left"/>
+                            <TextBlock Style="{StaticResource FieldHint}"
+                                       Text="For printers on a serial cable or a USB-serial adapter (CH340, FTDI, Prolific). Data passes through immediately in both directions, so printer status replies reach the application."/>
+                        </StackPanel>
+
+                        <!-- Windows printer -->
+                        <StackPanel Visibility="{Binding IsWindowsTarget, Converter={StaticResource BoolToVisibility}}">
+                            <Grid Margin="0,0,0,16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2*"/>
+                                    <ColumnDefinition Width="16"/>
+                                    <ColumnDefinition/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Windows printer" Style="{StaticResource FieldLabel}"/>
+                                    <ComboBox ItemsSource="{Binding Printers}" SelectedItem="{Binding PrinterName}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Print mode" Style="{StaticResource FieldLabel}"/>
+                                    <ComboBox ItemsSource="{Binding PrintModes}" SelectedItem="{Binding PrintMode}"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Style="{StaticResource FieldHint}" Margin="0,-10,0,16"
+                                       Text="Text: output is rendered as plain text, so it works on any printer. Raw: bytes go to the printer unchanged, for printers that understand the application's printer language (ESC/P, ESC/POS, PCL, ZPL)."/>
+                        </StackPanel>
+
+                        <!-- Job end / cut -->
+                        <Grid Margin="0,0,0,16" Visibility="{Binding ShowIdle, Converter={StaticResource BoolToVisibility}}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition/>
                                 <ColumnDefinition Width="16"/>
@@ -158,13 +212,19 @@
                                 <TextBlock Text="End of job after idle (ms)" Style="{StaticResource FieldLabel}"/>
                                 <TextBox Text="{Binding IdleTimeoutMs, UpdateSourceTrigger=PropertyChanged}"/>
                             </StackPanel>
-                            <StackPanel Grid.Column="2">
+                            <StackPanel Grid.Column="2" Visibility="{Binding ShowTextOptions, Converter={StaticResource BoolToVisibility}}">
                                 <TextBlock Text="Character set" Style="{StaticResource FieldLabel}"/>
                                 <ComboBox ItemsSource="{Binding CodePages}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectedValue="{Binding CodePage}"/>
                             </StackPanel>
+                            <StackPanel Grid.Column="2" Visibility="{Binding ShowCut, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="Lines to feed before cut" Style="{StaticResource FieldLabel}"/>
+                                <TextBox Text="{Binding FeedLinesBeforeCut, UpdateSourceTrigger=PropertyChanged}"/>
+                            </StackPanel>
                         </Grid>
+                        <CheckBox Content="Feed and cut the paper after each job (receipt printers, ESC/POS)" IsChecked="{Binding CutAfterJob}" Margin="0,-6,0,14"
+                                  Visibility="{Binding ShowCut, Converter={StaticResource BoolToVisibility}}"/>
 
-                        <Grid Margin="0,0,0,8">
+                        <Grid Margin="0,0,0,8" Visibility="{Binding ShowTextOptions, Converter={StaticResource BoolToVisibility}}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition/>
                                 <ColumnDefinition Width="16"/>

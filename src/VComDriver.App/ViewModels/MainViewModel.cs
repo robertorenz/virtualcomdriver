@@ -102,12 +102,6 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         var printers = PrinterSettings.InstalledPrinters.Cast<string>().OrderBy(p => p).ToList();
-        if (kind == RouteKind.Printer && printers.Count == 0)
-        {
-            _dialogs.Error("No printers installed", "Install a Windows printer first. Printer ports send their output to it.");
-            return;
-        }
-
         string? defaultPrinter = null;
         try
         {

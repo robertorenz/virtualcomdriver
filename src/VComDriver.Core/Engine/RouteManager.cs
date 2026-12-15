@@ -166,6 +166,8 @@ public sealed class RouteManager : IDisposable
                 d.Pairs.Select(Hidden).ToList()),
             RouteKind.Join => new HubRuntime(d, _hub, Hidden(d.Pairs[0]),
                 d.SourcePorts.Select(s => new EndpointSpec(s, s, d.SourceSettings)).ToList()),
+            RouteKind.Printer when d.Printer.Target == PrintTarget.SerialPort => new HubRuntime(d, _hub, Hidden(d.Pairs[0]),
+                new[] { new EndpointSpec(d.Printer.SerialPort, d.Printer.SerialPort, d.SourceSettings) }),
             RouteKind.Printer => new PrinterRuntime(d, _hub),
             _ => throw new NotSupportedException(d.Kind.ToString()),
         };
@@ -251,11 +253,25 @@ public sealed class RouteManager : IDisposable
 
             case RouteKind.Printer:
                 d.VirtualPorts = new List<string> { Require(d.VirtualPorts.FirstOrDefault(), "the printer port") };
-                if (!PrinterRuntime.IsPrinterInstalled(d.Printer.PrinterName))
+                switch (d.Printer.Target)
                 {
-                    throw new RouteValidationException("Choose an installed Windows printer.");
+                    case PrintTarget.WindowsPrinter when !PrinterRuntime.IsPrinterInstalled(d.Printer.PrinterName):
+                        throw new RouteValidationException("Choose an installed Windows printer.");
+                    case PrintTarget.UsbPort when string.IsNullOrWhiteSpace(d.Printer.UsbPort):
+                        throw new RouteValidationException("Choose the USB printer port. Switch the printer on and click Refresh if it is not listed.");
+                    case PrintTarget.SerialPort:
+                        d.Printer.SerialPort = Require(d.Printer.SerialPort, "the printer's COM port");
+                        if (!existing.Contains(d.Printer.SerialPort))
+                        {
+                            throw new RouteValidationException($"{d.Printer.SerialPort} was not found on this computer. Plug in the adapter first.");
+                        }
+                        break;
                 }
                 newPorts.AddRange(d.VirtualPorts);
+                if (d.Printer.Target == PrintTarget.SerialPort && newPorts.Contains(d.Printer.SerialPort, StringComparer.OrdinalIgnoreCase))
+                {
+                    throw new RouteValidationException("The virtual port and the printer's COM port must be different.");
+                }
                 break;
         }
 

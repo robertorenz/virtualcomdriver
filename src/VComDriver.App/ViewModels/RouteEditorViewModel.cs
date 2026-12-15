@@ -3,8 +3,11 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO.Ports;
 using System.Linq;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using VComDriver.Core.Model;
+using VComDriver.Core.Printing;
 using VComDriver.Core.Util;
 
 namespace VComDriver.App.ViewModels;
@@ -20,6 +23,8 @@ public sealed partial class SelectablePort : ObservableObject
 }
 
 public sealed record CodePageOption(int Id, string Label);
+
+public sealed record PrintTargetOption(PrintTarget Value, string Label);
 
 /// <summary>Backs the "new route" dialog for all four route kinds.</summary>
 public sealed partial class RouteEditorViewModel : ObservableObject
@@ -58,7 +63,90 @@ public sealed partial class RouteEditorViewModel : ObservableObject
                 _name = "Printer port";
                 _virtualPort = Suggest(0);
                 _printerName = printers.Contains(defaultPrinter ?? "") ? defaultPrinter : printers.FirstOrDefault();
+                _serialTargetPort = existingPorts.FirstOrDefault();
+                RefreshUsbPorts();
+                // A connected USB printer without a queue is the usual receipt-printer case: start there.
+                _printTarget = UsbPorts.Any(p => p.Queues.Count == 0) || printers.Count == 0
+                    ? PrintTarget.UsbPort
+                    : PrintTarget.WindowsPrinter;
                 break;
+        }
+    }
+
+    // ---------- Printer targets ----------
+
+    public IReadOnlyList<PrintTargetOption> PrintTargets { get; } = new[]
+    {
+        new PrintTargetOption(PrintTarget.WindowsPrinter, "Windows printer"),
+        new PrintTargetOption(PrintTarget.UsbPort, "USB printer port (direct, raw)"),
+        new PrintTargetOption(PrintTarget.SerialPort, "Serial / USB-serial COM port"),
+    };
+
+    public ObservableCollection<UsbPrinterPort> UsbPorts { get; } = new();
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsWindowsTarget), nameof(IsUsbTarget), nameof(IsSerialTarget),
+        nameof(ShowSerialSettings), nameof(ShowMirror), nameof(ShowTextOptions), nameof(ShowCut), nameof(ShowIdle))]
+    private PrintTarget _printTarget;
+
+    [ObservableProperty] private UsbPrinterPort? _selectedUsbPort;
+    [ObservableProperty] private string? _serialTargetPort;
+    [ObservableProperty] private bool _cutAfterJob = true;
+    [ObservableProperty] private int _feedLinesBeforeCut = 4;
+    [ObservableProperty] private string? _testResult;
+    [ObservableProperty] private bool _testSucceeded;
+
+    public bool IsWindowsTarget => IsPrinter && PrintTarget == PrintTarget.WindowsPrinter;
+    public bool IsUsbTarget => IsPrinter && PrintTarget == PrintTarget.UsbPort;
+    public bool IsSerialTarget => IsPrinter && PrintTarget == PrintTarget.SerialPort;
+    public bool ShowTextOptions => IsWindowsTarget && PrintMode == PrintMode.Text;
+    public bool ShowCut => IsUsbTarget || (IsWindowsTarget && PrintMode == PrintMode.Raw);
+    public bool ShowIdle => IsPrinter && !IsSerialTarget;
+
+    [RelayCommand]
+    private void RefreshUsbPorts()
+    {
+        var current = SelectedUsbPort?.PortName;
+        UsbPorts.Clear();
+        try
+        {
+            foreach (var port in UsbPrinterPorts.Enumerate())
+            {
+                UsbPorts.Add(port);
+            }
+        }
+        catch (Exception ex)
+        {
+            TestResult = $"Could not list USB printers: {ex.Message}";
+            TestSucceeded = false;
+        }
+
+        SelectedUsbPort = UsbPorts.FirstOrDefault(p => p.PortName == current)
+            ?? UsbPorts.FirstOrDefault(p => p.Queues.Count == 0)
+            ?? UsbPorts.FirstOrDefault();
+    }
+
+    [RelayCommand]
+    private async Task TestPrintAsync()
+    {
+        if (SelectedUsbPort is not { } port)
+        {
+            TestSucceeded = false;
+            TestResult = "Choose a USB printer port first.";
+            return;
+        }
+
+        TestResult = $"Sending a test receipt to {port.PortName}…";
+        try
+        {
+            await UsbPrinterPorts.SendAsync(port.PortName, EscPos.TestReceipt("Virtual COM Manager test"), TimeSpan.FromSeconds(15));
+            TestSucceeded = true;
+            TestResult = $"Sent to {port.PortName}. A short receipt should print and be cut.";
+        }
+        catch (Exception ex)
+        {
+            TestSucceeded = false;
+            TestResult = $"Test failed: {ex.Message}";
         }
     }
 
@@ -78,7 +166,7 @@ public sealed partial class RouteEditorViewModel : ObservableObject
         RouteKind.Pair => "Two linked virtual COM ports. Whatever one application writes to one port, the other reads from the other.",
         RouteKind.Split => "Share one real port between several applications. Each application opens its own virtual port.",
         RouteKind.Join => "Combine several ports into one virtual port. Data from every source arrives on it, and writes go to all sources.",
-        RouteKind.Printer => "A virtual COM port that prints. Data an application sends to it becomes a print job on a Windows printer.",
+        RouteKind.Printer => "A virtual COM port that prints. Data an application sends to it goes to a USB printer, a serial printer, or any Windows printer.",
         _ => "",
     };
 
@@ -87,8 +175,8 @@ public sealed partial class RouteEditorViewModel : ObservableObject
     public bool IsJoin => Kind == RouteKind.Join;
     public bool IsPrinter => Kind == RouteKind.Printer;
     public bool ShowVirtualPort => IsJoin || IsPrinter;
-    public bool ShowSerialSettings => IsSplit || IsJoin;
-    public bool ShowMirror => IsSplit || IsJoin || (IsPair && MonitorTraffic);
+    public bool ShowSerialSettings => IsSplit || IsJoin || IsSerialTarget;
+    public bool ShowMirror => IsSplit || IsJoin || IsSerialTarget || (IsPair && MonitorTraffic);
     public bool ShowLogging => !IsPair || MonitorTraffic;
 
     public IReadOnlyList<string> ExistingPorts { get; }
@@ -141,7 +229,9 @@ public sealed partial class RouteEditorViewModel : ObservableObject
 
     // Printer
     [ObservableProperty] private string? _printerName;
-    [ObservableProperty] private PrintMode _printMode = PrintMode.Text;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowTextOptions), nameof(ShowCut))]
+    private PrintMode _printMode = PrintMode.Text;
     [ObservableProperty] private int _idleTimeoutMs = 1500;
     [ObservableProperty] private string _fontName = "Consolas";
     [ObservableProperty] private double _fontSize = 10;
@@ -178,11 +268,19 @@ public sealed partial class RouteEditorViewModel : ObservableObject
         {
             error = "Select at least one source port to join.";
         }
-        else if (IsPrinter && string.IsNullOrWhiteSpace(PrinterName))
+        else if (IsWindowsTarget && string.IsNullOrWhiteSpace(PrinterName))
         {
             error = "Choose a printer.";
         }
-        else if (IsPrinter && (IdleTimeoutMs < 100 || IdleTimeoutMs > 600_000))
+        else if (IsUsbTarget && SelectedUsbPort is null)
+        {
+            error = "No USB printer port selected. Switch the printer on, connect it, and click Refresh.";
+        }
+        else if (IsSerialTarget && !PortNames.TryNormalize(SerialTargetPort, out _))
+        {
+            error = "Choose the COM port the printer is connected to.";
+        }
+        else if (ShowIdle && (IdleTimeoutMs < 100 || IdleTimeoutMs > 600_000))
         {
             error = "The end-of-job delay must be between 100 and 600000 milliseconds.";
         }
@@ -216,8 +314,13 @@ public sealed partial class RouteEditorViewModel : ObservableObject
         },
         Printer = new PrinterOptions
         {
-            PrinterName = PrinterName ?? "",
-            Mode = PrintMode,
+            Target = PrintTarget,
+            PrinterName = IsWindowsTarget ? PrinterName ?? "" : "",
+            UsbPort = IsUsbTarget ? SelectedUsbPort?.PortName ?? "" : "",
+            SerialPort = IsSerialTarget ? SerialTargetPort ?? "" : "",
+            CutAfterJob = ShowCut && CutAfterJob,
+            FeedLinesBeforeCut = FeedLinesBeforeCut,
+            Mode = IsUsbTarget ? PrintMode.Raw : PrintMode,
             IdleTimeoutMs = IdleTimeoutMs,
             FontName = FontName,
             FontSize = (float)FontSize,
