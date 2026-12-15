@@ -11,6 +11,8 @@
     <RootNamespace>VComDriver.App</RootNamespace>
     <Product>Virtual COM Manager</Product>
     <Version>0.1.0</Version>
+    <Company>Virtual COM Manager</Company>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

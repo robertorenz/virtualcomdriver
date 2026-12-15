@@ -1,0 +1,19 @@
+Virtual COM Manager
+===================
+
+Creates and manages virtual serial (COM) ports: linked port pairs, shared (split) ports,
+joined ports, printer ports that print to any Windows printer, and a live traffic monitor.
+
+Requirements
+------------
+- Windows 10 or 11, 64-bit. The .NET runtime is included; nothing else to install.
+- The com0com virtual serial port driver (free). It provides the virtual ports themselves.
+  If it is not installed yet, Setup offers to open the download page when it finishes,
+  and the app's "Driver & Settings" page checks the installation.
+
+Good to know
+------------
+- Creating or removing virtual ports asks for administrator approval once per operation.
+- Split, join, printer and monitored routes run while the app is running (it can stay in
+  the notification area). Plain port pairs keep working without it.
+- Settings and traffic logs are stored in C:\ProgramData\VComDriver.

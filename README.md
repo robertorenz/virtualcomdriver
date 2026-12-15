@@ -51,6 +51,23 @@ dotnet test
 dotnet run --project src/VComDriver.App
 ```
 
+## Installer
+
+```powershell
+pwsh installer\build-installer.ps1            # version taken from VComDriver.App.csproj
+pwsh installer\build-installer.ps1 -Version 0.2.0
+```
+
+This publishes a self-contained win-x64 build (no .NET install needed on target machines) and compiles
+`installer\VComDriver.iss` with Inno Setup 6 into `run\VirtualComManager-Setup-<version>.exe`. The setup:
+
+- installs to `Program Files\Virtual COM Manager` with a Start-menu shortcut and an optional desktop shortcut
+- can start the app with Windows (`--minimized`, tray only), so routes are always active
+- closes a running copy first (after asking), and offers the com0com download page if the driver is missing
+- on uninstall, asks whether to remove saved routes, settings and logs
+
+`installer\make-icon.ps1` regenerates `src\VComDriver.App\Assets\app.ico`.
+
 The configuration is stored in `%ProgramData%\VComDriver\config.json`. Traffic logs are written to `%ProgramData%\VComDriver\logs`.
 
 ## Known limitations
@@ -71,4 +88,6 @@ src/VComDriver.Core     engine, driver abstraction, printing, config
 src/VComDriver.App      WPF user interface
 tests/VComDriver.Core.Tests  unit tests (parser, port names, text formatting)
 driver/                 native KMDF driver plan
+installer/              Inno Setup script, build script, icon generator
+run/                    installer output
 ```

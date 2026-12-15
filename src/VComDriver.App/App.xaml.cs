@@ -17,7 +17,11 @@ public partial class App : Application
 {
     private const string ShowSignalName = @"Local\VComDriver.ShowWindow";
 
+    /// <summary>Held while running; the installer checks it (AppMutex) before upgrading or uninstalling.</summary>
+    private const string AppMutexName = "VComDriver.AppMutex";
+
     private EventWaitHandle? _showSignal;
+    private Mutex? _appMutex;
     private RouteManager? _manager;
     private TrafficLogger? _logger;
     private TrayIcon? _tray;
@@ -36,6 +40,7 @@ public partial class App : Application
             Shutdown();
             return;
         }
+        _appMutex = new Mutex(false, AppMutexName);
         var listener = new Thread(() =>
         {
             while (_showSignal.WaitOne())
@@ -79,7 +84,13 @@ public partial class App : Application
         MainWindow = _window;
 
         _tray = new TrayIcon(ShowMainWindow, ExitApplication);
-        _window.Show();
+        SessionEnding += (_, _) => ExitApplication();
+
+        // "--minimized" is used by the "start with Windows" entry: run in the tray only.
+        if (!Array.Exists(e.Args, a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase)))
+        {
+            _window.Show();
+        }
 
         _manager.StartAutoStartRoutes();
     }

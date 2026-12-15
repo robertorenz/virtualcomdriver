@@ -4,4 +4,6 @@ obj/
 *.user
 *.suo
 TestResults/
+artifacts/
+run/*.exe
 graft/
