@@ -7,3 +7,4 @@ TestResults/
 artifacts/
 run/*.exe
 graft/
+run/machine-check-*.txt
