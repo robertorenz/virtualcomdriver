@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/VComDriver.App/VComDriver.App.csproj" />
+    <Project Path="src/VComDriver.Core/VComDriver.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VComDriver.Core.Tests/VComDriver.Core.Tests.csproj" />
+  </Folder>
+</Solution>

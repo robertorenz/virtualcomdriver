@@ -1,0 +1,335 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Security.Principal;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace VComDriver.Core.Driver;
+
+/// <summary>
+/// Drives the com0com null-modem emulator through its <c>setupc.exe</c> command-line tool.
+/// Listing runs unelevated; creating and removing pairs runs one elevated batch per operation,
+/// so the user sees a single UAC prompt even when a route needs several pairs.
+/// </summary>
+public sealed partial class Com0comDriver : IVirtualPortDriver
+{
+    public const string DownloadUrl = "https://sourceforge.net/projects/com0com/";
+    private const string ServiceKey = @"SYSTEM\CurrentControlSet\Services\com0com";
+    private const string ParametersKey = ServiceKey + @"\Parameters";
+
+    private readonly Func<string?> _pathOverride;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public Com0comDriver(Func<string?>? pathOverride = null)
+    {
+        _pathOverride = pathOverride ?? (() => null);
+    }
+
+    public string DisplayName => "com0com";
+
+    public string? LocateSetupc()
+    {
+        var configured = _pathOverride();
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var candidate = Directory.Exists(configured) ? Path.Combine(configured, "setupc.exe") : configured;
+            return File.Exists(candidate) ? candidate : null;
+        }
+
+        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles })
+        {
+            var root = Environment.GetFolderPath(folder);
+            if (string.IsNullOrEmpty(root))
+            {
+                continue;
+            }
+
+            var candidate = Path.Combine(root, "com0com", "setupc.exe");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    public DriverStatus GetStatus()
+    {
+        var setupc = LocateSetupc();
+        using var service = Registry.LocalMachine.OpenSubKey(ServiceKey);
+
+        if (setupc is null)
+        {
+            return new DriverStatus(false, DisplayName, null, service is not null
+                ? "The com0com driver is registered, but setupc.exe was not found. Point the app to its folder."
+                : "com0com is not installed. Install the signed com0com driver to create virtual ports.");
+        }
+
+        var version = FileVersionInfo.GetVersionInfo(setupc).FileVersion;
+        var versionText = string.IsNullOrWhiteSpace(version) ? "" : $" (setupc {version})";
+        return new DriverStatus(true, DisplayName, setupc, service is not null
+            ? $"Driver installed and ready{versionText}."
+            : $"setupc.exe found{versionText}. The driver service is installed with the first pair.");
+    }
+
+    public async Task<IReadOnlyList<VirtualPairInfo>> ListPairsAsync(CancellationToken ct = default)
+    {
+        var setupc = LocateSetupc();
+        if (setupc is not null)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(setupc, "--silent list")
+                {
+                    WorkingDirectory = Path.GetDirectoryName(setupc)!,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                };
+
+                using var process = Process.Start(psi);
+                if (process is not null)
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                    var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+                    var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+                    try
+                    {
+                        await process.WaitForExitAsync(timeout.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        try
+                        {
+                            process.Kill(entireProcessTree: true);
+                        }
+                        catch (InvalidOperationException)
+                        {
+                        }
+                        throw;
+                    }
+
+                    if (process.ExitCode == 0)
+                    {
+                        var pairs = Com0comParser.ParseList(await stdout + "\n" + await stderr);
+                        if (pairs.Count > 0)
+                        {
+                            return pairs;
+                        }
+                    }
+                }
+            }
+            catch (Win32Exception)
+            {
+                // e.g. ERROR_ELEVATION_REQUIRED (740): fall back to the registry below.
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+            }
+        }
+
+        return ReadPairsFromRegistry();
+    }
+
+    public async Task<IReadOnlyList<VirtualPairInfo>> CreatePairsAsync(IReadOnlyList<PairRequest> requests, CancellationToken ct = default)
+    {
+        if (requests.Count == 0)
+        {
+            return Array.Empty<VirtualPairInfo>();
+        }
+
+        var setupc = RequireSetupc();
+        var before = (await ListPairsAsync(ct)).Select(p => p.Index).ToHashSet();
+
+        var commands = requests
+            .Select(r => $"install {BuildParams(r.PortNameA, r.EmulateBaudRate)} {BuildParams(r.PortNameB, r.EmulateBaudRate)}")
+            .ToList();
+        var (exitCode, output) = await RunBatchAsync(setupc, commands, ct);
+
+        var fresh = (await ListPairsAsync(ct)).Where(p => !before.Contains(p.Index)).ToList();
+        var matched = new List<VirtualPairInfo>();
+        foreach (var request in requests)
+        {
+            var match = fresh.FirstOrDefault(p => !matched.Contains(p)
+                && string.Equals(p.PortNameA, request.PortNameA, StringComparison.OrdinalIgnoreCase));
+            if (match is null)
+            {
+                break;
+            }
+            matched.Add(match);
+        }
+
+        if (exitCode != 0 || matched.Count != requests.Count)
+        {
+            if (fresh.Count > 0)
+            {
+                try
+                {
+                    await RunBatchAsync(setupc, fresh.Select(p => $"remove {p.Index}").ToList(), CancellationToken.None);
+                }
+                catch (DriverException)
+                {
+                    // Best effort: leftovers show up as unowned pairs on the Driver page.
+                }
+            }
+
+            throw new DriverException("com0com could not create the requested virtual ports.", output);
+        }
+
+        return matched;
+    }
+
+    public async Task RemovePairsAsync(IReadOnlyCollection<int> indexes, CancellationToken ct = default)
+    {
+        if (indexes.Count == 0)
+        {
+            return;
+        }
+
+        var setupc = RequireSetupc();
+        var (exitCode, output) = await RunBatchAsync(setupc, indexes.Select(i => $"remove {i}").ToList(), ct);
+        if (exitCode != 0)
+        {
+            throw new DriverException("com0com could not remove the virtual ports.", output);
+        }
+    }
+
+    private string RequireSetupc() =>
+        LocateSetupc() ?? throw new DriverException("com0com is not installed (setupc.exe was not found).");
+
+    private static string BuildParams(string? portName, bool emulateBaudRate)
+    {
+        var text = $"PortName={(string.IsNullOrWhiteSpace(portName) ? "-" : portName)}";
+        return emulateBaudRate ? text + ",EmuBR=yes" : text;
+    }
+
+    private async Task<(int ExitCode, string Output)> RunBatchAsync(string setupc, IReadOnlyList<string> commands, CancellationToken ct)
+    {
+        var toolDir = Path.GetDirectoryName(setupc)!;
+        var workDir = Path.Combine(Path.GetTempPath(), "VComDriver");
+        Directory.CreateDirectory(workDir);
+        var id = Guid.NewGuid().ToString("N");
+        var script = Path.Combine(workDir, $"setupc-{id}.cmd");
+        var log = Path.Combine(workDir, $"setupc-{id}.log");
+
+        var sb = new StringBuilder();
+        sb.AppendLine("@echo off");
+        sb.AppendLine($"cd /d \"{toolDir}\"");
+        foreach (var command in commands)
+        {
+            sb.AppendLine($"\"{setupc}\" --silent {command}");
+            sb.AppendLine("if errorlevel 1 exit /b 1");
+        }
+        sb.AppendLine("exit /b 0");
+        await File.WriteAllTextAsync(script, sb.ToString(), new UTF8Encoding(false), ct);
+
+        var psi = new ProcessStartInfo("cmd.exe", $"/d /s /c \"\"{script}\" > \"{log}\" 2>&1\"")
+        {
+            WorkingDirectory = toolDir,
+            WindowStyle = ProcessWindowStyle.Hidden,
+        };
+        if (IsElevated())
+        {
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+        }
+        else
+        {
+            psi.UseShellExecute = true;
+            psi.Verb = "runas";
+        }
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            using var process = Process.Start(psi) ?? throw new DriverException("Could not start setupc.exe.");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            await process.WaitForExitAsync(timeout.Token);
+            var output = File.Exists(log) ? await File.ReadAllTextAsync(log, CancellationToken.None) : "";
+            return (process.ExitCode, output.Trim());
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            throw new DriverException("Administrator approval was declined. Creating or removing virtual ports needs administrator rights.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new DriverException("setupc.exe did not finish within 5 minutes.");
+        }
+        finally
+        {
+            _gate.Release();
+            TryDelete(script);
+            TryDelete(log);
+        }
+    }
+
+    [GeneratedRegex(@"^CNCA(\d+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex PairKeyRegex();
+
+    internal static IReadOnlyList<VirtualPairInfo> ReadPairsFromRegistry()
+    {
+        using var root = Registry.LocalMachine.OpenSubKey(ParametersKey);
+        if (root is null)
+        {
+            return Array.Empty<VirtualPairInfo>();
+        }
+
+        var result = new List<VirtualPairInfo>();
+        foreach (var name in root.GetSubKeyNames())
+        {
+            var match = PairKeyRegex().Match(name);
+            if (!match.Success)
+            {
+                continue;
+            }
+
+            var index = int.Parse(match.Groups[1].Value);
+            using var a = root.OpenSubKey(name);
+            using var b = root.OpenSubKey($"CNCB{index}");
+            if (a is null || b is null)
+            {
+                continue;
+            }
+
+            result.Add(new VirtualPairInfo { Index = index, ParamsA = ReadValues(a), ParamsB = ReadValues(b) });
+        }
+
+        return result.OrderBy(p => p.Index).ToList();
+    }
+
+    private static Dictionary<string, string> ReadValues(RegistryKey key)
+    {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in key.GetValueNames())
+        {
+            values[name] = Convert.ToString(key.GetValue(name)) ?? "";
+        }
+        return values;
+    }
+
+    private static bool IsElevated()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+}

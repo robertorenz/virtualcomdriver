@@ -1,0 +1,74 @@
+# Virtual COM Manager
+
+A Windows desktop app for creating and managing virtual serial (COM) ports, similar in scope to commercial
+virtual serial port tools. Applications see the virtual ports as ordinary COM ports.
+
+## Features
+
+| Route | What it does |
+|---|---|
+| **Port pair** | Two linked virtual ports (e.g. `COM10 ⇄ COM11`), like a null-modem cable. Optional baud-rate emulation. Optionally routed through the app so traffic can be monitored and logged, with RTS/CTS and DTR/DSR mirrored. |
+| **Split port** | Shares one real port (e.g. `COM1`) between several applications. Each application opens its own virtual port; incoming data goes to all of them, and their writes are merged to the real port. |
+| **Join ports** | Combines several ports into one virtual port. Data from every source arrives on it, and writes go to all sources. |
+| **Printer port** | A virtual COM port that prints. Data an application sends to it becomes a print job on any installed Windows printer, when the port has been idle for a set time. **Text** mode renders plain text on any printer (strips common ESC/P codes, handles form feeds, OEM code pages). **Raw** mode passes bytes to the spooler unchanged, for ESC/P, ESC/POS, PCL or ZPL printers. |
+| **Traffic monitor** | Live hex/ASCII view of all routed traffic, with route filter, pause, export and per-route daily log files. |
+
+The app also has a tray icon, so routes keep running when the window is closed, plus auto-start of routes, single-instance behaviour, and modal dialogs throughout.
+
+## Architecture
+
+```
+┌──────────────────────── VComDriver.App (WPF, .NET 9) ─────────────────────────┐
+│  Routes · Monitor · Driver pages, route editor, modal dialogs, tray icon      │
+└───────────────────────────────────┬───────────────────────────────────────────┘
+┌──────────────────────── VComDriver.Core ──────────────────────────────────────┐
+│ RouteManager ── provisions pairs, persists config, owns runtimes              │
+│ HubRuntime (split / join / monitored pair)   PrinterRuntime (text / raw)      │
+│ PortEndpoint (event reads, queued writes)    TrafficHub → monitor / logger    │
+│ IVirtualPortDriver  ◄── Com0comDriver (setupc.exe)   ◄── future KMDF driver   │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+Every virtual port is one end of a driver pair. Applications open the visible end (`COM20`) and the engine opens
+the hidden end (`CNCB3`). Plain port pairs are linked inside the driver and keep working when the app is closed.
+All other routes need the app running.
+
+The driver sits behind `IVirtualPortDriver`. Today it is implemented with the free, signed
+[com0com](https://sourceforge.net/projects/com0com/) driver; see [driver/README.md](driver/README.md) for the plan
+to replace it with a native KMDF driver.
+
+## Requirements
+
+- Windows 10/11 x64, .NET 9 Desktop Runtime
+- com0com driver (signed 2.2.2.0 build for x64). The Driver page links to it and checks the installation.
+- Creating or removing ports shows one administrator (UAC) prompt per operation. The app itself runs unelevated.
+
+## Build & run
+
+```powershell
+dotnet build VirtualComDriver.slnx
+dotnet test
+dotnet run --project src/VComDriver.App
+```
+
+The configuration is stored in `%ProgramData%\VComDriver\config.json`. Traffic logs are written to `%ProgramData%\VComDriver\logs`.
+
+## Known limitations
+
+- com0com 2.2.2.0 is signed with an older certificate. On some Windows 11 systems with Secure Boot or HVCI the driver
+  may not load. This is the main reason for the native-driver phase.
+- Ports created by com0com appear under "com0com - serial port emulators" in Device Manager, not under "Ports".
+  A few legacy applications only list ports from the Ports class.
+- Split routes open the real port with fixed settings (configured in the route). Line-setting changes made by client
+  applications are not forwarded to the device.
+- Text-mode printing removes common ESC/P commands on a best-effort basis. Use Raw mode for exact printer-language output.
+- Some v4 (XPS-only) printer drivers reject RAW jobs. Use Text mode, or a printer with a v3 driver, for raw output.
+
+## Project layout
+
+```
+src/VComDriver.Core     engine, driver abstraction, printing, config
+src/VComDriver.App      WPF user interface
+tests/VComDriver.Core.Tests  unit tests (parser, port names, text formatting)
+driver/                 native KMDF driver plan
+```

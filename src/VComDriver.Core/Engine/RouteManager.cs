@@ -1,0 +1,287 @@
+using VComDriver.Core.Driver;
+using VComDriver.Core.Model;
+using VComDriver.Core.Util;
+
+namespace VComDriver.Core.Engine;
+
+public sealed class RouteValidationException : Exception
+{
+    public RouteValidationException(string message) : base(message)
+    {
+    }
+}
+
+/// <summary>Owns the configured routes: provisions driver pairs, persists the config, starts and stops runtimes.</summary>
+public sealed class RouteManager : IDisposable
+{
+    private readonly IVirtualPortDriver _driver;
+    private readonly ConfigStore _store;
+    private readonly TrafficHub _hub;
+    private readonly object _lock = new();
+    private readonly List<RouteRuntime> _runtimes = new();
+
+    public RouteManager(IVirtualPortDriver driver, ConfigStore store, TrafficHub hub)
+    {
+        _driver = driver;
+        _store = store;
+        _hub = hub;
+    }
+
+    public AppConfig Config { get; private set; } = new();
+
+    public event Action<RouteRuntime>? RouteStateChanged;
+
+    public IReadOnlyList<RouteRuntime> Runtimes
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _runtimes.ToList();
+            }
+        }
+    }
+
+    public void Load()
+    {
+        lock (_lock)
+        {
+            Config = _store.Load();
+            foreach (var definition in Config.Routes)
+            {
+                Attach(Build(definition));
+            }
+        }
+    }
+
+    public void SaveConfig()
+    {
+        lock (_lock)
+        {
+            _store.Save(Config);
+        }
+    }
+
+    public RouteDefinition? FindDefinition(Guid id)
+    {
+        lock (_lock)
+        {
+            return Config.Routes.FirstOrDefault(r => r.Id == id);
+        }
+    }
+
+    public void StartAutoStartRoutes()
+    {
+        foreach (var runtime in Runtimes.Where(r => r.Definition.AutoStart || r.IsPassive))
+        {
+            runtime.Start();
+        }
+    }
+
+    /// <summary>COM names already taken by Windows or by configured routes.</summary>
+    public HashSet<string> GetReservedPortNames()
+    {
+        var names = new HashSet<string>(PortNames.Existing(), StringComparer.OrdinalIgnoreCase);
+        lock (_lock)
+        {
+            foreach (var route in Config.Routes)
+            {
+                names.UnionWith(route.VisiblePorts());
+            }
+        }
+        return names;
+    }
+
+    public async Task<RouteRuntime> CreateAsync(RouteDefinition definition, CancellationToken ct = default)
+    {
+        var driverPairs = await _driver.ListPairsAsync(ct);
+        Validate(definition, driverPairs);
+
+        var requests = definition.Kind switch
+        {
+            RouteKind.Pair when !definition.MonitorTraffic =>
+                new List<PairRequest> { new(definition.PortA, definition.PortB, definition.EmulateBaudRate) },
+            RouteKind.Pair =>
+                new List<PairRequest> { new(definition.PortA, null), new(definition.PortB, null) },
+            RouteKind.Split =>
+                definition.VirtualPorts.Select(v => new PairRequest(v, null)).ToList(),
+            _ =>
+                new List<PairRequest> { new(definition.VirtualPorts[0], null) },
+        };
+
+        var created = await _driver.CreatePairsAsync(requests, ct);
+        definition.Pairs = created.Select((pair, i) => new ProvisionedPair
+        {
+            DriverIndex = pair.Index,
+            VisiblePort = requests[i].PortNameA!,
+            InternalPort = pair.OpenNameB,
+        }).ToList();
+
+        RouteRuntime runtime;
+        lock (_lock)
+        {
+            Config.Routes.Add(definition);
+            _store.Save(Config);
+            runtime = Build(definition);
+            Attach(runtime);
+        }
+
+        if (definition.AutoStart || runtime.IsPassive)
+        {
+            await Task.Run(runtime.Start, ct);
+        }
+        return runtime;
+    }
+
+    public async Task DeleteAsync(RouteRuntime runtime, CancellationToken ct = default)
+    {
+        await Task.Run(runtime.Stop, ct);
+        await _driver.RemovePairsAsync(runtime.Definition.Pairs.Select(p => p.DriverIndex).ToList(), ct);
+
+        lock (_lock)
+        {
+            runtime.StateChanged -= OnRuntimeStateChanged;
+            _runtimes.Remove(runtime);
+            Config.Routes.Remove(runtime.Definition);
+            _store.Save(Config);
+        }
+    }
+
+    private RouteRuntime Build(RouteDefinition d)
+    {
+        static EndpointSpec Hidden(ProvisionedPair p) =>
+            new(p.InternalPort, p.VisiblePort, new SerialSettings { BaudRate = 115200 });
+
+        if (d.Pairs.Count == 0 && !d.IsPassive)
+        {
+            return new PassivePairRuntime(d, _hub); // damaged config entry; shown, can be deleted
+        }
+
+        return d.Kind switch
+        {
+            RouteKind.Pair when d.IsPassive => new PassivePairRuntime(d, _hub),
+            RouteKind.Pair => new HubRuntime(d, _hub, Hidden(d.Pairs[0]), d.Pairs.Skip(1).Select(Hidden).ToList()),
+            RouteKind.Split => new HubRuntime(d, _hub,
+                new EndpointSpec(d.SourcePort!, d.SourcePort!, d.SourceSettings),
+                d.Pairs.Select(Hidden).ToList()),
+            RouteKind.Join => new HubRuntime(d, _hub, Hidden(d.Pairs[0]),
+                d.SourcePorts.Select(s => new EndpointSpec(s, s, d.SourceSettings)).ToList()),
+            RouteKind.Printer => new PrinterRuntime(d, _hub),
+            _ => throw new NotSupportedException(d.Kind.ToString()),
+        };
+    }
+
+    private void Attach(RouteRuntime runtime)
+    {
+        runtime.StateChanged += OnRuntimeStateChanged;
+        _runtimes.Add(runtime);
+    }
+
+    private void OnRuntimeStateChanged(RouteRuntime runtime) => RouteStateChanged?.Invoke(runtime);
+
+    private void Validate(RouteDefinition d, IReadOnlyList<VirtualPairInfo> driverPairs)
+    {
+        d.Name = (d.Name ?? "").Trim();
+        if (d.Name.Length == 0)
+        {
+            throw new RouteValidationException("Enter a name for this route.");
+        }
+
+        lock (_lock)
+        {
+            if (Config.Routes.Any(r => r.Name.Equals(d.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new RouteValidationException($"A route named \"{d.Name}\" already exists.");
+            }
+        }
+
+        var existing = new HashSet<string>(PortNames.Existing(), StringComparer.OrdinalIgnoreCase);
+        var reserved = GetReservedPortNames();
+        foreach (var pair in driverPairs)
+        {
+            if (pair.PortNameA is { } a)
+            {
+                reserved.Add(a);
+            }
+            if (pair.PortNameB is { } b)
+            {
+                reserved.Add(b);
+            }
+        }
+
+        var newPorts = new List<string>();
+        switch (d.Kind)
+        {
+            case RouteKind.Pair:
+                d.PortA = Require(d.PortA, "port A");
+                d.PortB = Require(d.PortB, "port B");
+                newPorts.Add(d.PortA);
+                newPorts.Add(d.PortB);
+                break;
+
+            case RouteKind.Split:
+                d.SourcePort = Require(d.SourcePort, "the port to split");
+                if (!existing.Contains(d.SourcePort))
+                {
+                    throw new RouteValidationException($"{d.SourcePort} was not found on this computer.");
+                }
+                d.VirtualPorts = d.VirtualPorts.Select(v => Require(v, "the virtual ports")).ToList();
+                if (d.VirtualPorts.Count == 0)
+                {
+                    throw new RouteValidationException("Add at least one virtual port for applications to open.");
+                }
+                newPorts.AddRange(d.VirtualPorts);
+                break;
+
+            case RouteKind.Join:
+                d.VirtualPorts = new List<string> { Require(d.VirtualPorts.FirstOrDefault(), "the joined port") };
+                d.SourcePorts = d.SourcePorts.Select(s => Require(s, "the source ports"))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (d.SourcePorts.Count == 0)
+                {
+                    throw new RouteValidationException("Select at least one source port to join.");
+                }
+                var missing = d.SourcePorts.FirstOrDefault(s => !existing.Contains(s));
+                if (missing is not null)
+                {
+                    throw new RouteValidationException($"{missing} was not found on this computer.");
+                }
+                newPorts.AddRange(d.VirtualPorts);
+                break;
+
+            case RouteKind.Printer:
+                d.VirtualPorts = new List<string> { Require(d.VirtualPorts.FirstOrDefault(), "the printer port") };
+                if (!PrinterRuntime.IsPrinterInstalled(d.Printer.PrinterName))
+                {
+                    throw new RouteValidationException("Choose an installed Windows printer.");
+                }
+                newPorts.AddRange(d.VirtualPorts);
+                break;
+        }
+
+        var duplicate = newPorts.GroupBy(p => p, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+        if (duplicate is not null)
+        {
+            throw new RouteValidationException($"{duplicate.Key} is used more than once.");
+        }
+
+        var taken = newPorts.FirstOrDefault(reserved.Contains);
+        if (taken is not null)
+        {
+            throw new RouteValidationException($"{taken} already exists. Choose a different port name.");
+        }
+    }
+
+    private static string Require(string? value, string what) =>
+        PortNames.TryNormalize(value, out var name)
+            ? name
+            : throw new RouteValidationException($"Enter a valid COM port name for {what} (for example COM10).");
+
+    public void Dispose()
+    {
+        foreach (var runtime in Runtimes)
+        {
+            runtime.Stop();
+        }
+    }
+}
