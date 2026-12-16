@@ -12,9 +12,10 @@ using VComDriver.Core.Engine;
 
 namespace VComDriver.App.ViewModels;
 
-public sealed record DriverPairRow(int Index, string PortA, string PortB, string? Owner)
+public sealed record DriverPairRow(int Index, string PortA, string PortB, string? Owner, bool NotStarted = false)
 {
-    public string OwnerText => Owner ?? "Not used by any route";
+    public string OwnerText =>
+        (NotStarted ? "⚠ Not started by Windows (driver not running). " : "") + (Owner ?? "Not used by any route");
     public bool IsOrphan => Owner is null;
 }
 
@@ -71,7 +72,14 @@ public sealed partial class DriverViewModel : ObservableObject
                         pair.Index,
                         pair.PortNameA ?? $"{pair.OpenNameA} (internal)",
                         pair.PortNameB ?? $"{pair.OpenNameB} (internal)",
-                        owners.GetValueOrDefault(pair.Index)));
+                        owners.GetValueOrDefault(pair.Index),
+                        Com0comDriver.MissingDevices(new[] { pair }).Count > 0));
+                }
+                if (Pairs.Any(p => p.NotStarted))
+                {
+                    StatusTitle = $"{status.DisplayName} driver not running";
+                    StatusMessage = "Windows did not start the com0com ports, so programs cannot open them. Install the signed " +
+                                    "com0com 2.2.2.0 (x64) package (the 3.0 package is unsigned), then restart.";
                 }
             }
             catch (Exception ex)

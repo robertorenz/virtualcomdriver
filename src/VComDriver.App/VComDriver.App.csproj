@@ -10,7 +10,7 @@
     <AssemblyName>VComDriver</AssemblyName>
     <RootNamespace>VComDriver.App</RootNamespace>
     <Product>Virtual COM Manager</Product>
-    <Version>0.2.2</Version>
+    <Version>0.2.3</Version>
     <Company>Virtual COM Manager</Company>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>

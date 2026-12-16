@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using VComDriver.Core.Util;
 
 namespace VComDriver.Core.Driver;
 
@@ -115,6 +116,8 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
 
                     if (process.ExitCode == 0)
                     {
+                        // Unelevated setupc may list nothing; then read the registry below. Whether a listed
+                        // pair really works is checked separately (MissingDevices).
                         var pairs = Com0comParser.ParseList(await stdout + "\n" + await stderr);
                         if (pairs.Count > 0)
                         {
@@ -180,7 +183,48 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
             throw new DriverException("com0com could not create the requested virtual ports.", output);
         }
 
+        // setupc can record a pair even when Windows refuses to start the driver (unsigned 3.0 package,
+        // Memory integrity). Make sure the ports really exist before reporting success.
+        var missing = await WaitForDevicesAsync(matched, TimeSpan.FromSeconds(8), ct);
+        if (missing.Count > 0)
+        {
+            try
+            {
+                await RunBatchAsync(setupc, matched.Select(p => $"remove {p.Index}").ToList(), CancellationToken.None);
+            }
+            catch (DriverException)
+            {
+            }
+
+            throw new DriverException(
+                $"com0com accepted the request, but Windows did not start the port ({string.Join(", ", missing)} does not exist). " +
+                "The com0com driver is not running on this computer. Usually this means the unsigned com0com 3.0 package is installed: " +
+                "uninstall it and install the signed com0com 2.2.2.0 (x64) package instead. If that version is already installed, " +
+                "check Device Manager for a com0com device with a warning, and Windows Security → Device security → Core isolation → Memory integrity, which can block it.",
+                output);
+        }
+
         return matched;
+    }
+
+    /// <summary>Names (visible or internal) of the given pairs that Windows has not created yet.</summary>
+    public static List<string> MissingDevices(IEnumerable<VirtualPairInfo> pairs) =>
+        pairs.SelectMany(p => new[] { p.OpenNameA, p.OpenNameB })
+            .Where(name => !PortDevices.DosDeviceExists(name))
+            .ToList();
+
+    private static async Task<List<string>> WaitForDevicesAsync(IReadOnlyList<VirtualPairInfo> pairs, TimeSpan timeout, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            var missing = MissingDevices(pairs);
+            if (missing.Count == 0 || DateTime.UtcNow >= deadline)
+            {
+                return missing;
+            }
+            await Task.Delay(250, ct);
+        }
     }
 
     public async Task RemovePairsAsync(IReadOnlyCollection<int> indexes, CancellationToken ct = default)

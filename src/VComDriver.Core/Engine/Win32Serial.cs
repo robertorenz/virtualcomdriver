@@ -38,7 +38,7 @@ internal sealed class Win32Serial : IDisposable
             handle.Dispose();
             throw new IOException(error switch
             {
-                2 or 3 => $"{name} does not exist (the virtual port may have been removed).",
+                2 or 3 => $"{name} does not exist (the virtual port was removed, or the com0com driver is not running).",
                 5 => $"{name} is in use by another program.",
                 _ => $"{name} could not be opened: {new Win32Exception(error).Message}",
             });
