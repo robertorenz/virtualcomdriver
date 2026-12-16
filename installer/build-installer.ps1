@@ -1,5 +1,5 @@
 # Builds the Virtual COM Manager installer into .\run
-#   pwsh installer\build-installer.ps1 [-Version 0.2.1]
+#   pwsh installer\build-installer.ps1 [-Version 0.2.2]
 param([string]$Version)
 
 $ErrorActionPreference = 'Stop'

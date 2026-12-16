@@ -1,35 +1,33 @@
 using System.IO.Ports;
-using System.Text;
 using System.Threading.Channels;
 using VComDriver.Core.Model;
 
 namespace VComDriver.Core.Engine;
 
 /// <summary>
-/// One open serial port (real, or the hidden end of a virtual pair) with event-driven reads
+/// One open serial port (real, or the hidden end of a virtual pair) with a background reader
 /// and a queued writer, so a slow or unconnected port never stalls the others in a route.
 /// </summary>
 public sealed class PortEndpoint : IDisposable
 {
-    private readonly SerialPort _port;
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(50);
+
+    private readonly SerialSettings _settings;
     private readonly Channel<byte[]> _outbox = Channel.CreateBounded<byte[]>(
         new BoundedChannelOptions(4096) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
-    private Task? _writer;
+    private readonly CancellationTokenSource _stop = new();
+    private Win32Serial? _port;
+    private Task? _reader, _writer, _poller;
+    private bool _rts, _dtr;
+    private volatile bool _cts, _dsr;
     private volatile bool _closed;
 
     public PortEndpoint(string openName, string displayName, SerialSettings settings)
     {
         OpenName = openName;
         DisplayName = displayName;
-        _port = new SerialPort(openName, settings.BaudRate, settings.Parity, settings.DataBits, settings.StopBits)
-        {
-            Handshake = settings.Handshake,
-            ReadBufferSize = 64 * 1024,
-            WriteBufferSize = 64 * 1024,
-            WriteTimeout = 1000,
-            ReceivedBytesThreshold = 1,
-            Encoding = Encoding.Latin1,
-        };
+        _settings = settings;
     }
 
     public string OpenName { get; }
@@ -39,24 +37,21 @@ public sealed class PortEndpoint : IDisposable
     public event Action<PortEndpoint>? PinsChanged;
     public event Action<PortEndpoint, string>? Error;
 
-    public bool CtsHolding => Safe(() => _port.CtsHolding);
-    public bool DsrHolding => Safe(() => _port.DsrHolding);
+    public bool CtsHolding => _cts;
+    public bool DsrHolding => _dsr;
 
     public void Open()
     {
-        _port.Open();
-        try
+        _port = Win32Serial.Open(OpenName, _settings);
+        if (_port.GetModemStatus() is { } pins)
         {
-            _port.DiscardInBuffer();
-        }
-        catch (IOException)
-        {
+            (_cts, _dsr) = pins;
         }
 
-        _port.DataReceived += OnDataReceived;
-        _port.PinChanged += OnPinChanged;
-        _port.ErrorReceived += OnErrorReceived;
-        _writer = Task.Run(WriteLoopAsync);
+        var ct = _stop.Token;
+        _reader = Task.Run(() => ReadLoopAsync(ct));
+        _writer = Task.Run(() => WriteLoopAsync(ct));
+        _poller = Task.Run(() => PollLoopAsync(ct));
     }
 
     /// <summary>Queues data for writing. Never blocks.</summary>
@@ -70,92 +65,116 @@ public sealed class PortEndpoint : IDisposable
 
     public void SetRts(bool value)
     {
-        if (_port.Handshake is Handshake.RequestToSend or Handshake.RequestToSendXOnXOff)
+        if (_settings.Handshake is Handshake.RequestToSend or Handshake.RequestToSendXOnXOff || _rts == value)
         {
             return;
         }
-        Try(() =>
-        {
-            if (_port.RtsEnable != value)
-            {
-                _port.RtsEnable = value;
-            }
-        });
+        _rts = value;
+        Try(() => _port?.SetRts(value));
     }
 
-    public void SetDtr(bool value) => Try(() =>
+    public void SetDtr(bool value)
     {
-        if (_port.DtrEnable != value)
+        if (_dtr == value)
         {
-            _port.DtrEnable = value;
+            return;
         }
-    });
-
-    private void OnDataReceived(object sender, SerialDataReceivedEventArgs e)
-    {
-        try
-        {
-            var count = _port.BytesToRead;
-            if (count <= 0)
-            {
-                return;
-            }
-
-            var buffer = new byte[count];
-            var read = _port.Read(buffer, 0, count);
-            if (read <= 0)
-            {
-                return;
-            }
-            if (read < count)
-            {
-                Array.Resize(ref buffer, read);
-            }
-
-            DataReceived?.Invoke(this, buffer);
-        }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException)
-        {
-            if (!_closed)
-            {
-                Error?.Invoke(this, ex.Message);
-            }
-        }
+        _dtr = value;
+        Try(() => _port?.SetDtr(value));
     }
 
-    private void OnPinChanged(object sender, SerialPinChangedEventArgs e) => PinsChanged?.Invoke(this);
-
-    private void OnErrorReceived(object sender, SerialErrorReceivedEventArgs e) => Error?.Invoke(this, e.EventType switch
+    private async Task ReadLoopAsync(CancellationToken ct)
     {
-        SerialError.Frame => "framing error (check baud rate and line settings)",
-        SerialError.Overrun => "receive overrun, data lost",
-        SerialError.RXOver => "input buffer overflow, data lost",
-        SerialError.RXParity => "parity error",
-        SerialError.TXFull => "output buffer full",
-        _ => e.EventType.ToString(),
-    });
-
-    private async Task WriteLoopAsync()
-    {
-        await foreach (var chunk in _outbox.Reader.ReadAllAsync())
+        var buffer = new byte[64 * 1024];
+        while (!ct.IsCancellationRequested)
         {
             try
             {
-                _port.Write(chunk, 0, chunk.Length);
+                var read = await _port!.ReadAsync(buffer, ct);
+                if (read > 0)
+                {
+                    DataReceived?.Invoke(this, buffer.AsSpan(0, read).ToArray());
+                }
             }
-            catch (TimeoutException)
-            {
-                Error?.Invoke(this, $"write timed out, {chunk.Length} bytes dropped (is anything connected?)");
-            }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+            catch (Exception ex) when (IsIoFailure(ex))
             {
                 if (_closed)
                 {
                     return;
                 }
                 Error?.Invoke(this, ex.Message);
+                await Delay(500, ct); // don't spin if the port has gone away
             }
         }
+    }
+
+    private async Task WriteLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var chunk in _outbox.Reader.ReadAllAsync(ct))
+            {
+                try
+                {
+                    await _port!.WriteAsync(chunk, WriteTimeout, ct);
+                }
+                catch (TimeoutException)
+                {
+                    Error?.Invoke(this, $"write timed out, {chunk.Length} bytes dropped (is anything connected?)");
+                }
+                catch (Exception ex) when (IsIoFailure(ex))
+                {
+                    if (_closed)
+                    {
+                        return;
+                    }
+                    Error?.Invoke(this, ex.Message);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task PollLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await Delay((int)PollInterval.TotalMilliseconds, ct);
+            if (_closed)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_port!.GetModemStatus() is { } pins && (pins.Cts != _cts || pins.Dsr != _dsr))
+                {
+                    (_cts, _dsr) = pins;
+                    PinsChanged?.Invoke(this);
+                }
+
+                var errors = _port.TakeErrors();
+                if (errors != 0)
+                {
+                    Error?.Invoke(this, DescribeErrors(errors));
+                }
+            }
+            catch (Exception ex) when (IsIoFailure(ex))
+            {
+            }
+        }
+    }
+
+    private static string DescribeErrors(uint e)
+    {
+        if ((e & 0x8) != 0) return "framing error (check baud rate and line settings)";
+        if ((e & 0x2) != 0) return "receive overrun, data lost";
+        if ((e & 0x1) != 0) return "input buffer overflow, data lost";
+        if ((e & 0x4) != 0) return "parity error";
+        if ((e & 0x100) != 0) return "output buffer full";
+        return $"line error 0x{e:X}";
     }
 
     public void Dispose()
@@ -167,23 +186,29 @@ public sealed class PortEndpoint : IDisposable
 
         _closed = true;
         _outbox.Writer.TryComplete();
-        _port.DataReceived -= OnDataReceived;
-        _port.PinChanged -= OnPinChanged;
-        _port.ErrorReceived -= OnErrorReceived;
-        Try(_port.Close);
-        _port.Dispose();
-        _writer?.Wait(TimeSpan.FromSeconds(2));
+        _stop.Cancel();
+        Try(() => _port?.Dispose());
+        try
+        {
+            Task.WaitAll(new[] { _reader, _writer, _poller }.OfType<Task>().ToArray(), TimeSpan.FromSeconds(2));
+        }
+        catch (AggregateException)
+        {
+        }
+        _stop.Dispose();
     }
 
-    private bool Safe(Func<bool> read)
+    private static bool IsIoFailure(Exception ex) =>
+        ex is IOException or InvalidOperationException or UnauthorizedAccessException or ObjectDisposedException or OperationCanceledException;
+
+    private static async Task Delay(int ms, CancellationToken ct)
     {
         try
         {
-            return _port.IsOpen && read();
+            await Task.Delay(ms, ct);
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        catch (OperationCanceledException)
         {
-            return false;
         }
     }
 
@@ -193,7 +218,7 @@ public sealed class PortEndpoint : IDisposable
         {
             action();
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception ex) when (IsIoFailure(ex))
         {
         }
     }

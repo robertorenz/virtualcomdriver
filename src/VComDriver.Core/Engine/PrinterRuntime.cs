@@ -53,11 +53,11 @@ public sealed class PrinterRuntime : RouteRuntime
         _idleTimer = new Timer(_ => FlushBuffer(), null, Timeout.Infinite, Timeout.Infinite);
 
         _endpoint = new PortEndpoint(pair.InternalPort, pair.VisiblePort, new SerialSettings { BaudRate = 115200 });
+        _endpoint.DataReceived += OnData;
         _endpoint.Open();
         // Report "printer ready" to the application: CTS and DSR asserted.
         _endpoint.SetRts(true);
         _endpoint.SetDtr(true);
-        _endpoint.DataReceived += OnData;
 
         if (startNote is not null)
         {
