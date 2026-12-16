@@ -39,6 +39,10 @@ public class PrinterTargetTests
     }
 
     [Fact]
+    public void PortDeviceLookup_UnknownPort_ReturnsNull() =>
+        Assert.Null(VComDriver.Core.Util.PortDevices.FindDeviceName("COM254"));
+
+    [Fact]
     public void UsbEnumerationRunsWithoutErrors()
     {
         var ports = UsbPrinterPorts.Enumerate();

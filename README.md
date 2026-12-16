@@ -55,7 +55,7 @@ dotnet run --project src/VComDriver.App
 
 ```powershell
 pwsh installer\build-installer.ps1            # version taken from VComDriver.App.csproj
-pwsh installer\build-installer.ps1 -Version 0.2.0
+pwsh installer\build-installer.ps1 -Version 0.2.1
 ```
 
 This publishes a self-contained win-x64 build (no .NET install needed on target machines) and compiles

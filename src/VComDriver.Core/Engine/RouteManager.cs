@@ -284,8 +284,39 @@ public sealed class RouteManager : IDisposable
         var taken = newPorts.FirstOrDefault(reserved.Contains);
         if (taken is not null)
         {
-            throw new RouteValidationException($"{taken} already exists. Choose a different port name.");
+            throw new RouteValidationException(DescribeTakenPort(taken, driverPairs));
         }
+    }
+
+    /// <summary>Says what already holds a COM name and how to free it.</summary>
+    private string DescribeTakenPort(string port, IReadOnlyList<VirtualPairInfo> driverPairs)
+    {
+        lock (_lock)
+        {
+            var route = Config.Routes.FirstOrDefault(r => r.VisiblePorts().Contains(port, StringComparer.OrdinalIgnoreCase));
+            if (route is not null)
+            {
+                return $"{port} is already used by the route \"{route.Name}\". Delete that route first, or choose a different port name.";
+            }
+        }
+
+        var pair = driverPairs.FirstOrDefault(p =>
+            string.Equals(p.PortNameA, port, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(p.PortNameB, port, StringComparison.OrdinalIgnoreCase));
+        if (pair is not null)
+        {
+            return $"{port} is a com0com virtual port left over from earlier (driver pair {pair.Index}), not managed by this app. " +
+                   "Open the Driver page, remove that pair, then create this port again.";
+        }
+
+        var device = PortDevices.FindDeviceName(port);
+        if (device is not null)
+        {
+            return $"{port} belongs to \"{device}\" on this computer. Choose a different port name, or give that device another number: " +
+                   "Device Manager → Ports (COM & LPT) → the device → Properties → Port Settings → Advanced → COM Port Number.";
+        }
+
+        return $"{port} already exists on this computer. Choose a different port name.";
     }
 
     private static string Require(string? value, string what) =>
