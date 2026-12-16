@@ -97,6 +97,39 @@ Add-Line "com0com driver: $(if ($com0com) { 'installed' } else { 'NOT installed'
 Add-Line "Virtual COM Manager: $(if (Test-Path "$env:ProgramFiles\Virtual COM Manager\VComDriver.exe") { 'installed' } else { 'not installed' })"
 $sb = try { Confirm-SecureBootUEFI -ErrorAction Stop } catch { 'unknown (run as administrator to check)' }
 Add-Line "Secure Boot: $sb"
+Add-Line
+
+# --- com0com details: is each virtual port really published to Windows? ---
+Add-Line '=== com0com pairs ==='
+if ($setupc) {
+    Push-Location (Split-Path $setupc)
+    try { (& $setupc --silent list 2>&1) | ForEach-Object { Add-Line "  $_" } } finally { Pop-Location }
+}
+Add-Line
+Add-Line 'com0com devices (Status / problem code):'
+$cnc = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '(?i)^COM0COM\\' -or $_.Class -eq 'CNCPorts' }
+if (-not $cnc) { Add-Line '  (none)' }
+foreach ($d in $cnc) {
+    $code = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName DEVPKEY_Device_ProblemCode -ErrorAction SilentlyContinue).Data
+    Add-Line ("  {0,-8} code={1,-3} {2}  [{3}] {4}" -f $d.Status, $code, $d.FriendlyName, $d.Class, $d.InstanceId)
+}
+Add-Line
+Add-Line 'SERIALCOMM (ports Windows programs see):'
+$sc = Get-ItemProperty 'HKLM:\HARDWARE\DEVICEMAP\SERIALCOMM' -ErrorAction SilentlyContinue
+if ($sc) { $sc.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { Add-Line ("  {0} = {1}" -f $_.Name, $_.Value) } } else { Add-Line '  (empty)' }
+Add-Line
+Add-Line 'DOS device names (what "copy x com2:" opens):'
+Add-Type -Namespace VcmCheck -Name K32 -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern uint QueryDosDevice(string name, System.Text.StringBuilder target, int max);' -ErrorAction SilentlyContinue
+$names = @('COM1','COM2','COM3') + (0..9 | ForEach-Object { "CNCA$_", "CNCB$_" })
+foreach ($n in $names) {
+    $buf = New-Object System.Text.StringBuilder 1024
+    if ([VcmCheck.K32]::QueryDosDevice($n, $buf, 1024) -ne 0) { Add-Line ("  {0,-6} -> {1}" -f $n, $buf) }
+    elseif ($n -like 'COM*') { Add-Line ("  {0,-6} -> (does not exist)" -f $n) }
+}
+Add-Line
+Add-Line 'Virtual COM Manager routes (config.json):'
+$cfg = "$env:ProgramData\VComDriver\config.json"
+if (Test-Path $cfg) { Get-Content $cfg | ForEach-Object { Add-Line "  $_" } } else { Add-Line '  (no config yet)' }
 
 $out = Join-Path $PSScriptRoot "machine-check-$env:COMPUTERNAME.txt"
 $report | Set-Content -Path $out -Encoding UTF8
