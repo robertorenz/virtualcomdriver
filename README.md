@@ -3,6 +3,8 @@
 A Windows desktop app for creating and managing virtual serial (COM) ports, similar in scope to commercial
 virtual serial port tools. Applications see the virtual ports as ordinary COM ports.
 
+**Download:** the latest installer is on the [Releases page](https://github.com/robertorenz/virtualcomdriver/releases/latest).
+
 ## Features
 
 | Route | What it does |
