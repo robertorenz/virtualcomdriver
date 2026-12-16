@@ -109,7 +109,14 @@ public sealed class RouteManager : IDisposable
                 new List<PairRequest> { new(definition.VirtualPorts[0], null) },
         };
 
-        var created = await _driver.CreatePairsAsync(requests, ct);
+        // Reuse working pairs that already provide the port with a hidden end and belong to no route
+        // (e.g. made by hand with setupc); create the rest.
+        var adopted = requests.Select(r => r.PortNameB is null ? FindAdoptable(r.PortNameA, driverPairs) : null).ToList();
+        var toCreate = requests.Where((_, i) => adopted[i] is null).ToList();
+        var fresh = toCreate.Count > 0 ? await _driver.CreatePairsAsync(toCreate, ct) : Array.Empty<VirtualPairInfo>();
+        var next = 0;
+        var created = adopted.Select(a => a ?? fresh[next++]).ToList();
+
         definition.Pairs = created.Select((pair, i) => new ProvisionedPair
         {
             DriverIndex = pair.Index,
@@ -281,11 +288,36 @@ public sealed class RouteManager : IDisposable
             throw new RouteValidationException($"{duplicate.Key} is used more than once.");
         }
 
-        var taken = newPorts.FirstOrDefault(reserved.Contains);
+        // A port backed by an unused pair with a hidden end is reused instead of created (not for plain pairs,
+        // whose two ends are both visible).
+        var hiddenEndRoute = d.Kind != RouteKind.Pair || d.MonitorTraffic;
+        var taken = newPorts.FirstOrDefault(p => reserved.Contains(p) && !(hiddenEndRoute && FindAdoptable(p, driverPairs) is not null));
         if (taken is not null)
         {
             throw new RouteValidationException(DescribeTakenPort(taken, driverPairs));
         }
+    }
+
+    /// <summary>An existing, working pair whose visible end is <paramref name="port"/>, whose other end is hidden,
+    /// and which no route owns.</summary>
+    private VirtualPairInfo? FindAdoptable(string? port, IReadOnlyList<VirtualPairInfo> driverPairs)
+    {
+        if (port is null)
+        {
+            return null;
+        }
+
+        HashSet<int> owned;
+        lock (_lock)
+        {
+            owned = Config.Routes.SelectMany(r => r.Pairs).Select(p => p.DriverIndex).ToHashSet();
+        }
+
+        return driverPairs.FirstOrDefault(p =>
+            string.Equals(p.PortNameA, port, StringComparison.OrdinalIgnoreCase) &&
+            p.PortNameB is null &&
+            !owned.Contains(p.Index) &&
+            Com0comDriver.MissingDevices(new[] { p }).Count == 0);
     }
 
     /// <summary>Says what already holds a COM name and how to free it.</summary>

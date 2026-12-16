@@ -265,7 +265,10 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
         sb.AppendLine($"cd /d \"{toolDir}\"");
         foreach (var command in commands)
         {
-            sb.AppendLine($"\"{setupc}\" --silent {command}");
+            // No --silent for install: with it, setupc quietly answers "no" to questions such as
+            // "COM2 is already logged as in use, use it anyway?" and leaves a half-made pair behind.
+            var silent = command.StartsWith("install", StringComparison.OrdinalIgnoreCase) ? "" : "--silent ";
+            sb.AppendLine($"\"{setupc}\" {silent}{command}");
             sb.AppendLine("if errorlevel 1 exit /b 1");
         }
         sb.AppendLine("exit /b 0");
