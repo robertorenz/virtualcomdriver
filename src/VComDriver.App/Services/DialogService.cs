@@ -11,6 +11,7 @@ public interface IDialogService
     void Error(string title, string message, string? details = null);
     bool Confirm(string title, string message, string confirmText = "OK", bool danger = false);
     bool EditRoute(RouteEditorViewModel editor);
+    void ShowPorts(PortOverviewViewModel ports);
     string? PickSaveFile(string filter, string defaultFileName);
     string? PickOpenFile(string filter, string title);
 }
@@ -39,6 +40,16 @@ public sealed class DialogService : IDialogService
             dialog.Owner = owner;
         }
         return dialog.ShowDialog() == true;
+    }
+
+    public void ShowPorts(PortOverviewViewModel ports)
+    {
+        var dialog = new PortOverviewDialog { DataContext = ports };
+        if (Owner is { IsVisible: true } owner)
+        {
+            dialog.Owner = owner;
+        }
+        dialog.ShowDialog();
     }
 
     public string? PickSaveFile(string filter, string defaultFileName)

@@ -73,6 +73,12 @@ public sealed partial class RouteEditorViewModel : ObservableObject
         }
     }
 
+    /// <summary>Opens the COM port list; set by the owner of the dialog.</summary>
+    public Action? ShowPortsRequested { get; init; }
+
+    [RelayCommand]
+    private void ShowPorts() => ShowPortsRequested?.Invoke();
+
     // ---------- Printer targets ----------
 
     public IReadOnlyList<PrintTargetOption> PrintTargets { get; } = new[]

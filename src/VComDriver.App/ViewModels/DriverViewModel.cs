@@ -38,6 +38,10 @@ public sealed partial class DriverViewModel : ObservableObject
     public ObservableCollection<DriverPairRow> Pairs { get; } = new();
 
     [ObservableProperty] private bool _isInstalled;
+
+    /// <summary>Installed and not blocked by Windows.</summary>
+    [ObservableProperty] private bool _isWorking;
+
     [ObservableProperty] private bool _isChecking = true;
     [ObservableProperty] private string _statusTitle = "Checking driver…";
     [ObservableProperty] private string _statusMessage = "";
@@ -55,6 +59,9 @@ public sealed partial class DriverViewModel : ObservableObject
         StatusTitle = status.Installed ? $"{status.DisplayName} driver ready" : "Driver not installed";
         StatusMessage = status.Message;
         Location = status.Location;
+
+        var blocked = await Task.Run(_driver.GetBlockReason);
+        var working = status.Installed && blocked is null;
 
         Pairs.Clear();
         if (status.Installed)
@@ -75,11 +82,12 @@ public sealed partial class DriverViewModel : ObservableObject
                         owners.GetValueOrDefault(pair.Index),
                         Com0comDriver.MissingDevices(new[] { pair }).Count > 0));
                 }
-                if (Pairs.Any(p => p.NotStarted))
+                if (blocked is null && Pairs.Any(p => p.NotStarted))
                 {
+                    working = false;
                     StatusTitle = $"{status.DisplayName} driver not running";
-                    StatusMessage = "Windows did not start the com0com ports, so programs cannot open them. Install the signed " +
-                                    "com0com 2.2.2.0 (x64) package (the 3.0 package is unsigned), then restart.";
+                    StatusMessage = "Windows did not start some com0com ports, so programs cannot open them. " +
+                                    "Restart Windows, or remove those pairs below and create them again.";
                 }
             }
             catch (Exception ex)
@@ -87,6 +95,12 @@ public sealed partial class DriverViewModel : ObservableObject
                 StatusMessage = $"{status.Message} Could not list port pairs: {ex.Message}";
             }
         }
+        if (status.Installed && blocked is not null)
+        {
+            StatusTitle = $"{status.DisplayName} driver blocked";
+            StatusMessage = blocked;
+        }
+        IsWorking = working;
         IsChecking = false;
     }
 

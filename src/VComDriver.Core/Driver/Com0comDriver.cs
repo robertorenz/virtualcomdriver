@@ -15,7 +15,7 @@ namespace VComDriver.Core.Driver;
 /// </summary>
 public sealed partial class Com0comDriver : IVirtualPortDriver
 {
-    public const string DownloadUrl = "https://sourceforge.net/projects/com0com/";
+    public const string DownloadUrl = "https://sourceforge.net/projects/com0com/files/com0com/2.2.2.0/";
     private const string ServiceKey = @"SYSTEM\CurrentControlSet\Services\com0com";
     private const string ParametersKey = ServiceKey + @"\Parameters";
 
@@ -73,6 +73,30 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
         return new DriverStatus(true, DisplayName, setupc, service is not null
             ? $"Driver installed and ready{versionText}."
             : $"setupc.exe found{versionText}. The driver service is installed with the first pair.");
+    }
+
+    public string? GetBlockReason()
+    {
+        var driverFile = Path.Combine(Environment.SystemDirectory, "drivers", "com0com.sys");
+        var version = File.Exists(driverFile) ? FileVersionInfo.GetVersionInfo(driverFile).FileVersion : null;
+        return DescribeBlock(PortDevices.ProblemCodes(@"ROOT\COM0COM"), version);
+    }
+
+    internal static string? DescribeBlock(IReadOnlyCollection<int> problemCodes, string? version)
+    {
+        // 48: blocked from starting; 52: digital signature not accepted. One running device proves the driver loads.
+        var code = problemCodes.FirstOrDefault(c => c is 48 or 52);
+        if (code == 0 || problemCodes.Contains(0))
+        {
+            return null;
+        }
+
+        var name = string.IsNullOrWhiteSpace(version) ? "com0com driver" : $"com0com {version.Trim()} driver";
+        var fix = version?.TrimStart().StartsWith("3.", StringComparison.Ordinal) == true
+            ? "Uninstall com0com 3.0, restart Windows, and install the older com0com 2.2.2.0 (x64, signed) package instead."
+            : "Secure Boot, Memory integrity or the Windows driver policy can cause this. Ask your administrator before changing those settings.";
+        return $"Windows is blocking the {name} because it does not accept its digital signature (Device Manager code {code}). " +
+               $"Virtual ports cannot work until this is fixed. {fix}";
     }
 
     public async Task<IReadOnlyList<VirtualPairInfo>> ListPairsAsync(CancellationToken ct = default)
@@ -146,6 +170,11 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
         }
 
         var setupc = RequireSetupc();
+        if (GetBlockReason() is { } blocked)
+        {
+            throw new DriverException(blocked);
+        }
+
         var before = (await ListPairsAsync(ct)).Select(p => p.Index).ToHashSet();
 
         var commands = requests
@@ -198,9 +227,7 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
 
             throw new DriverException(
                 $"com0com accepted the request, but Windows did not start the port ({string.Join(", ", missing)} does not exist). " +
-                "The com0com driver is not running on this computer. Usually this means the unsigned com0com 3.0 package is installed: " +
-                "uninstall it and install the signed com0com 2.2.2.0 (x64) package instead. If that version is already installed, " +
-                "check Device Manager for a com0com device with a warning, and Windows Security → Device security → Core isolation → Memory integrity, which can block it.",
+                (GetBlockReason() ?? "Check Device Manager for a com0com device with a warning, and restart Windows if com0com was just installed."),
                 output);
         }
 

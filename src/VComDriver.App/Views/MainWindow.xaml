@@ -36,7 +36,7 @@
                                     <Style TargetType="Ellipse">
                                         <Setter Property="Fill" Value="{StaticResource WarningBrush}"/>
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding Driver.IsInstalled}" Value="True">
+                                            <DataTrigger Binding="{Binding Driver.IsWorking}" Value="True">
                                                 <Setter Property="Fill" Value="#34D399"/>
                                             </DataTrigger>
                                         </Style.Triggers>
@@ -76,6 +76,13 @@
 
                 <DockPanel>
                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Top">
+                        <Button Style="{StaticResource SecondaryButton}" Command="{Binding ShowPortsCommand}" Margin="0,0,8,0"
+                                ToolTip="See which COM ports are available, busy or reserved">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE8FD;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,7,0"/>
+                                <TextBlock Text="COM ports"/>
+                            </StackPanel>
+                        </Button>
                         <Button Style="{StaticResource SecondaryButton}" Command="{Binding StartAllCommand}" Margin="0,0,8,0">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE768;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,7,0"/>
@@ -319,7 +326,7 @@
                                     <Style TargetType="Border">
                                         <Setter Property="Background" Value="{StaticResource WarningSoftBrush}"/>
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsInstalled}" Value="True">
+                                            <DataTrigger Binding="{Binding IsWorking}" Value="True">
                                                 <Setter Property="Background" Value="{StaticResource SuccessSoftBrush}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
@@ -331,7 +338,7 @@
                                             <Setter Property="Text" Value="&#xE7BA;"/>
                                             <Setter Property="Foreground" Value="{StaticResource WarningBrush}"/>
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsInstalled}" Value="True">
+                                                <DataTrigger Binding="{Binding IsWorking}" Value="True">
                                                     <Setter Property="Text" Value="&#xE73E;"/>
                                                     <Setter Property="Foreground" Value="{StaticResource SuccessBrush}"/>
                                                 </DataTrigger>
@@ -349,14 +356,14 @@
                                 </Button>
                                 <Button Style="{StaticResource SecondaryButton}" Command="{Binding BrowseSetupcCommand}" Margin="0,0,8,0" Content="Locate setupc.exe"/>
                                 <Button Style="{StaticResource PrimaryButton}" Command="{Binding OpenDownloadPageCommand}"
-                                        Visibility="{Binding IsInstalled, Converter={StaticResource InverseBoolToVisibility}}">
+                                        Visibility="{Binding IsWorking, Converter={StaticResource InverseBoolToVisibility}}">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="&#xE896;" Style="{StaticResource Icon}" FontSize="12" Margin="0,0,7,0"/>
                                         <TextBlock Text="Get com0com"/>
                                     </StackPanel>
                                 </Button>
                             </StackPanel>
-                            <StackPanel>
+                            <StackPanel Margin="0,0,20,0">
                                 <TextBlock Text="{Binding StatusTitle}" Style="{StaticResource SectionTitle}"/>
                                 <TextBlock Text="{Binding StatusMessage}" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 <TextBlock Text="{Binding Location}" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,0"
@@ -367,13 +374,14 @@
 
                     <!-- Install guidance -->
                     <Border Style="{StaticResource Card}" Margin="0,0,0,16" Background="{StaticResource AccentSoftBrush}" BorderBrush="#BFDBFE"
-                            Visibility="{Binding IsInstalled, Converter={StaticResource InverseBoolToVisibility}}">
+                            Visibility="{Binding IsWorking, Converter={StaticResource InverseBoolToVisibility}}">
                         <StackPanel>
                             <TextBlock Text="Install the driver" Style="{StaticResource SectionTitle}"/>
                             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,8,0,0" LineHeight="20">
-                                1. Download the signed com0com build (2.2.2.0 for 64-bit Windows) with "Get com0com".<LineBreak/>
-                                2. Run the installer. You can clear the option to create a default pair; this app creates the pairs it needs.<LineBreak/>
-                                3. Click Refresh. If you installed it to a custom folder, use "Locate setupc.exe".
+                                1. If com0com 3.0 is installed, uninstall it and restart. Windows with Secure Boot blocks that version.<LineBreak/>
+                                2. Click "Get com0com" and download com0com-2.2.2.0-x64-fre-signed.zip.<LineBreak/>
+                                3. Run the installer. You can clear the option to create a default pair; this app creates the pairs it needs.<LineBreak/>
+                                4. Click Refresh. If you installed it to a custom folder, use "Locate setupc.exe".
                             </TextBlock>
                         </StackPanel>
                     </Border>
@@ -391,7 +399,13 @@
                                     <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="50"/>
                                     <DataGridTextColumn Header="END A" Binding="{Binding PortA}" Width="*"/>
                                     <DataGridTextColumn Header="END B" Binding="{Binding PortB}" Width="*"/>
-                                    <DataGridTextColumn Header="USED BY" Binding="{Binding OwnerText}" Width="1.4*"/>
+                                    <DataGridTextColumn Header="USED BY" Binding="{Binding OwnerText}" Width="2.2*">
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="TextWrapping" Value="Wrap"/>
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
                                     <DataGridTemplateColumn Header="" Width="60">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>

@@ -56,6 +56,13 @@ internal sealed class Win32Serial : IDisposable
         }
     }
 
+    /// <summary>Opens and closes the port. Returns 0 if that worked, otherwise the Win32 error.</summary>
+    public static int TryOpen(string name)
+    {
+        using var handle = CreateFileW(@"\\.\" + name, GENERIC_READ | GENERIC_WRITE, 0, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, IntPtr.Zero);
+        return handle.IsInvalid ? Marshal.GetLastWin32Error() : 0;
+    }
+
     private static void Configure(SafeFileHandle handle, string name, SerialSettings s)
     {
         SetupComm(handle, 64 * 1024, 64 * 1024);

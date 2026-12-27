@@ -92,6 +92,89 @@ public sealed class RouteManager : IDisposable
         return names;
     }
 
+    /// <summary>Names a new port should not be offered: taken ones plus numbers Windows keeps for other devices.</summary>
+    public HashSet<string> GetNamesToAvoid()
+    {
+        var names = GetReservedPortNames();
+        names.UnionWith(PortNames.Reserved());
+        return names;
+    }
+
+    /// <summary>Requested names that are free to use but still logged in the Windows COM port database,
+    /// so com0com will ask before taking them.</summary>
+    public async Task<IReadOnlyList<string>> FindReservedNamesAsync(IEnumerable<string> requested, CancellationToken ct = default)
+    {
+        var taken = GetReservedPortNames();
+        foreach (var pair in await _driver.ListPairsAsync(ct))
+        {
+            taken.UnionWith(new[] { pair.PortNameA, pair.PortNameB }.OfType<string>());
+        }
+
+        var reserved = PortNames.Reserved();
+        return requested
+            .Select(p => PortNames.TryNormalize(p, out var name) ? name : null)
+            .OfType<string>()
+            .Where(name => reserved.Contains(name) && !taken.Contains(name))
+            .Distinct()
+            .ToList();
+    }
+
+    /// <summary>State of every COM name Windows, the driver or a route knows about.</summary>
+    public async Task<PortOverview> GetPortOverviewAsync(CancellationToken ct = default)
+    {
+        var virtualNames = (await _driver.ListPairsAsync(ct))
+            .SelectMany(p => new[] { p.PortNameA, p.PortNameB })
+            .OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var devices = await Task.Run(PortDevices.AllDeviceNames, ct);
+
+        List<RouteDefinition> routes;
+        lock (_lock)
+        {
+            routes = Config.Routes.ToList();
+        }
+
+        var avoid = GetNamesToAvoid();
+        avoid.UnionWith(virtualNames);
+
+        var ports = await Task.WhenAll(avoid
+            .Where(name => PortNames.TryNormalize(name, out _))
+            .OrderBy(PortNames.Number)
+            .Select(name => DescribeAsync(name, routes, virtualNames, devices)));
+        return new PortOverview(ports, PortNames.SuggestFree(avoid, 8, start: 1));
+    }
+
+    private async Task<PortStatus> DescribeAsync(string name, List<RouteDefinition> routes, HashSet<string> virtualNames,
+        Dictionary<string, string> devices)
+    {
+        bool Is(string? other) => string.Equals(name, other, StringComparison.OrdinalIgnoreCase);
+
+        var provider = routes.FirstOrDefault(r => r.VisiblePorts().Any(Is));
+        var device = provider is not null ? $"Virtual port of route \"{provider.Name}\""
+            : virtualNames.Contains(name) ? "com0com virtual port"
+            : devices.GetValueOrDefault(name);
+
+        if (!PortDevices.DosDeviceExists(name))
+        {
+            return provider is not null || virtualNames.Contains(name)
+                ? new PortStatus(name, PortAvailability.NotWorking, device, "Windows has not started this virtual port.")
+                : new PortStatus(name, PortAvailability.Reserved, device,
+                    device is null ? "Number kept by Windows; no matching device found." : "Number kept for this device, which is not connected.");
+        }
+
+        var (state, detail) = await PortProbe.CheckAsync(name);
+        if (state == PortAvailability.Busy)
+        {
+            var user = Runtimes.FirstOrDefault(r => r.State == RouteState.Running &&
+                (Is(r.Definition.SourcePort) || r.Definition.SourcePorts.Any(Is) || Is(r.Definition.Printer.SerialPort)));
+            if (user is not null)
+            {
+                detail = $"In use by route \"{user.Definition.Name}\".";
+            }
+        }
+        return new PortStatus(name, state, device, detail);
+    }
+
     public async Task<RouteRuntime> CreateAsync(RouteDefinition definition, CancellationToken ct = default)
     {
         var driverPairs = await _driver.ListPairsAsync(ct);

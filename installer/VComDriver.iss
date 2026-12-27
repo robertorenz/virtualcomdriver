@@ -11,7 +11,7 @@
 
 #define AppName "Virtual COM Manager"
 #define AppExe "VComDriver.exe"
-#define Com0comUrl "https://sourceforge.net/projects/com0com/"
+#define Com0comUrl "https://sourceforge.net/projects/com0com/files/com0com/2.2.2.0/"
 
 [Setup]
 AppId={{6C1B4F7E-2D0A-4E59-9B53-8F3C1E7A5D21}

@@ -39,6 +39,7 @@
                         <Button Style="{StaticResource SecondaryButton}" Content="Cancel" IsCancel="True" MinWidth="88" Margin="0,0,8,0"/>
                         <Button Style="{StaticResource PrimaryButton}" Content="{Binding ConfirmText}" IsDefault="True" MinWidth="100" Click="Ok_Click"/>
                     </StackPanel>
+                    <Button Style="{StaticResource SecondaryButton}" Content="Show COM ports" Command="{Binding ShowPortsCommand}" Margin="0,0,16,0"/>
                     <CheckBox Content="Start automatically" IsChecked="{Binding AutoStart}" VerticalAlignment="Center"/>
                 </DockPanel>
             </Border>

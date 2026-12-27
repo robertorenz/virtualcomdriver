@@ -5,6 +5,15 @@ namespace VComDriver.Core.Tests;
 public class Com0comParserTests
 {
     [Fact]
+    public void BlockedDriver_IsReportedWithTheRightFix()
+    {
+        Assert.Contains("2.2.2.0", Com0comDriver.DescribeBlock(new[] { 52, 52 }, "3.0.0.0"));
+        Assert.DoesNotContain("install the older", Com0comDriver.DescribeBlock(new[] { 52 }, "2.2.2.0"));
+        Assert.Null(Com0comDriver.DescribeBlock(new[] { 0, 52 }, "2.2.2.0")); // one running device: it loads
+        Assert.Null(Com0comDriver.DescribeBlock(Array.Empty<int>(), null));
+    }
+
+    [Fact]
     public void ParsesPairsWithVisibleAndHiddenEnds()
     {
         const string output = """

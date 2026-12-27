@@ -17,6 +17,13 @@ public class Win32SerialTests
     }
 
     [Fact]
+    public void TryOpen_ReturnsTheWin32Result()
+    {
+        Assert.Equal(0, Win32Serial.TryOpen("NUL"));
+        Assert.Equal(2, Win32Serial.TryOpen("CNCB97"));
+    }
+
+    [Fact]
     public void NonSerialDevice_IsRejectedClearly()
     {
         var ex = Assert.Throws<IOException>(() => Win32Serial.Open("NUL", new SerialSettings()));

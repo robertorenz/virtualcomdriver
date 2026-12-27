@@ -36,6 +36,25 @@ public class PortNamesTests
     }
 
     [Fact]
+    public void ReadsReservedNamesFromComDatabase()
+    {
+        // COM2-COM6 and COM10, as found on a PC where setupc warned about COM10.
+        var reserved = PortNames.ParseDatabase(new byte[] { 0b0011_1110, 0b0000_0010, 0, 0 });
+
+        Assert.Equal(new[] { "COM2", "COM3", "COM4", "COM5", "COM6", "COM10" }, reserved);
+        Assert.Empty(PortNames.ParseDatabase(null));
+        Assert.Equal("COM11", PortNames.SuggestFree(reserved.ToHashSet(), 1).Single());
+    }
+
+    [Theory]
+    [InlineData(0, PortAvailability.Available)]
+    [InlineData(5, PortAvailability.Busy)]
+    [InlineData(2, PortAvailability.NotWorking)]
+    [InlineData(31, PortAvailability.NotWorking)]
+    public void MapsOpenResultToAvailability(int error, PortAvailability expected) =>
+        Assert.Equal(expected, PortProbe.Describe(error).State);
+
+    [Fact]
     public void ParsesCommaAndSpaceSeparatedLists()
     {
         Assert.Equal(new[] { "COM20", "COM21", "com22" }, PortNames.ParseList("COM20, COM21;com22"));

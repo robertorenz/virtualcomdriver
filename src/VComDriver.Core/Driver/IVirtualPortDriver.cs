@@ -10,6 +10,9 @@ public interface IVirtualPortDriver
 
     DriverStatus GetStatus();
 
+    /// <summary>Why Windows refuses to run the installed driver, or null if it is not known to be blocked.</summary>
+    string? GetBlockReason();
+
     Task<IReadOnlyList<VirtualPairInfo>> ListPairsAsync(CancellationToken ct = default);
 
     /// <summary>Creates all pairs in one operation (one elevation prompt), in request order.

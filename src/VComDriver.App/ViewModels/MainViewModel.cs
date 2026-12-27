@@ -19,11 +19,13 @@ public sealed partial class MainViewModel : ObservableObject
 {
     private readonly RouteManager _manager;
     private readonly IDialogService _dialogs;
+    private readonly IVirtualPortDriver _driver;
 
     public MainViewModel(RouteManager manager, IVirtualPortDriver driver, TrafficHub hub, IDialogService dialogs, string logDirectory)
     {
         _manager = manager;
         _dialogs = dialogs;
+        _driver = driver;
         Monitor = new MonitorViewModel(hub, dialogs, logDirectory);
         Driver = new DriverViewModel(driver, manager, dialogs, RunBusyAsync);
 
@@ -88,6 +90,30 @@ public sealed partial class MainViewModel : ObservableObject
     private void Navigate(string page) => CurrentPage = page;
 
     [RelayCommand]
+    private void ShowPorts() => _dialogs.ShowPorts(new PortOverviewViewModel(_manager));
+
+    /// <summary>Asks before using a number Windows still keeps for another device. False: choose another name.</summary>
+    private async Task<bool> ConfirmReservedNamesAsync(RouteDefinition definition)
+    {
+        var reserved = await _manager.FindReservedNamesAsync(definition.VisiblePorts());
+        if (reserved.Count == 0)
+        {
+            return true;
+        }
+
+        var devices = await Task.Run(PortDevices.AllDeviceNames);
+        var lines = reserved.Select(p => devices.TryGetValue(p, out var device)
+            ? $"• {p}: kept for \"{device}\", which is not connected"
+            : $"• {p}: kept by Windows, but no matching device was found");
+        var free = string.Join(", ", PortNames.SuggestFree(_manager.GetNamesToAvoid(), 3));
+        return _dialogs.Confirm("Port number is reserved",
+            $"{string.Join("\n", lines)}\n\n" +
+            $"It is safer to choose a free number, such as {free}.\n\n" +
+            "If you use it anyway, com0com shows its own message saying the port is \"in use\". Click Continue there.",
+            "Use it anyway", danger: true);
+    }
+
+    [RelayCommand]
     private async Task NewRouteAsync(string kindName)
     {
         var kind = Enum.Parse<RouteKind>(kindName);
@@ -97,6 +123,13 @@ public sealed partial class MainViewModel : ObservableObject
             _dialogs.Error("Driver required",
                 "Virtual COM ports are provided by the com0com driver, which is not installed yet.\n\n" +
                 "Open the Driver page for the download link, install com0com, and then try again.");
+            CurrentPage = "Driver";
+            return;
+        }
+
+        if (await Task.Run(_driver.GetBlockReason) is { } blocked)
+        {
+            _dialogs.Error("Windows is blocking the driver", blocked);
             CurrentPage = "Driver";
             return;
         }
@@ -112,11 +145,19 @@ public sealed partial class MainViewModel : ObservableObject
             // No default printer is fine.
         }
 
-        var editor = new RouteEditorViewModel(kind, PortNames.Existing(), _manager.GetReservedPortNames(), printers, defaultPrinter);
+        var editor = new RouteEditorViewModel(kind, PortNames.Existing(), _manager.GetNamesToAvoid(), printers, defaultPrinter)
+        {
+            ShowPortsRequested = ShowPorts,
+        };
 
         while (_dialogs.EditRoute(editor))
         {
             var definition = editor.Build();
+            if (!await ConfirmReservedNamesAsync(definition))
+            {
+                continue; // back to the editor
+            }
+
             try
             {
                 RouteRuntime? runtime = null;

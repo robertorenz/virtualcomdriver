@@ -15,6 +15,9 @@ virtual serial port tools. Applications see the virtual ports as ordinary COM po
 | **Printer port** | A virtual COM port that prints, to one of three targets. **USB printer port (direct)**: raw bytes go straight to a USB printer (USB001...) through the usbprint interface, with no driver or queue. This is the right choice for ESC/POS receipt printers (e.g. Posline IT1260), with an optional feed-and-cut after each job and a test-receipt button. **Serial / USB-serial COM port**: immediate two-way passthrough to a printer on a COM port. **Windows printer**: data becomes a print job on any installed printer, when the port has been idle for a set time. **Text** mode renders plain text on any printer (strips common ESC/P codes, handles form feeds, OEM code pages). **Raw** mode passes bytes to the spooler unchanged, for ESC/P, ESC/POS, PCL or ZPL printers. |
 | **Traffic monitor** | Live hex/ASCII view of all routed traffic, with route filter, pause, export and per-route daily log files. |
 
+**COM ports** (button on the Ports & Routes page and in the route editor) lists every COM number: available, busy, reserved by
+Windows for a device that is not connected, or not working, plus the free numbers a new port can use.
+
 The app also has a tray icon, so routes keep running when the window is closed, plus auto-start of routes, single-instance behaviour, and modal dialogs throughout.
 
 ## Architecture
@@ -42,7 +45,8 @@ to replace it with a native KMDF driver.
 ## Requirements
 
 - Windows 10/11 x64, .NET 9 Desktop Runtime
-- com0com driver (signed 2.2.2.0 build for x64). The Driver page links to it and checks the installation.
+- com0com driver, **version 2.2.2.0** (`com0com-2.2.2.0-x64-fre-signed.zip`). The Driver page links to it and checks the installation.
+  Do not use 3.0.0.0: with Secure Boot on, Windows can reject its signature (Device Manager code 52) and no port works.
 - Creating or removing ports shows one administrator (UAC) prompt per operation. The app itself runs unelevated.
 
 ## Build & run
@@ -57,7 +61,7 @@ dotnet run --project src/VComDriver.App
 
 ```powershell
 pwsh installer\build-installer.ps1            # version taken from VComDriver.App.csproj
-pwsh installer\build-installer.ps1 -Version 0.2.4
+pwsh installer\build-installer.ps1 -Version 0.2.5
 ```
 
 This publishes a self-contained win-x64 build (no .NET install needed on target machines) and compiles
@@ -75,7 +79,9 @@ The configuration is stored in `%ProgramData%\VComDriver\config.json`. Traffic l
 ## Known limitations
 
 - com0com 2.2.2.0 is signed with an older certificate. On some Windows 11 systems with Secure Boot or HVCI the driver
-  may not load. This is the main reason for the native-driver phase.
+  may not load. The [Windows driver policy](https://support.microsoft.com/en-us/windows/hardware/drivers/the-windows-driver-policy)
+  introduced in 2026 also stops trusting older cross-signed drivers once a PC moves from evaluation to enforcement.
+  The app detects a blocked driver and says so before creating ports.
 - Ports created by com0com appear under "com0com - serial port emulators" in Device Manager, not under "Ports".
   A few legacy applications only list ports from the Ports class.
 - Split routes open the real port with fixed settings (configured in the route). Line-setting changes made by client
