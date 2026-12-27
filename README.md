@@ -61,7 +61,7 @@ dotnet run --project src/VComDriver.App
 
 ```powershell
 pwsh installer\build-installer.ps1            # version taken from VComDriver.App.csproj
-pwsh installer\build-installer.ps1 -Version 0.2.5
+pwsh installer\build-installer.ps1 -Version 0.2.6
 ```
 
 This publishes a self-contained win-x64 build (no .NET install needed on target machines) and compiles
@@ -84,6 +84,8 @@ The configuration is stored in `%ProgramData%\VComDriver\config.json`. Traffic l
   The app detects a blocked driver and says so before creating ports.
 - Ports created by com0com appear under "com0com - serial port emulators" in Device Manager, not under "Ports".
   A few legacy applications only list ports from the Ports class.
+- com0com ports that no route uses are reused: create a printer, split or join port with that name and the app takes over the
+  existing pair. Unused pairs can also be removed on the Driver page.
 - Split routes open the real port with fixed settings (configured in the route). Line-setting changes made by client
   applications are not forwarded to the device.
 - Text-mode printing removes common ESC/P commands on a best-effort basis. Use Raw mode for exact printer-language output.

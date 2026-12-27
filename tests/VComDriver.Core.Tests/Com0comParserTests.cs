@@ -52,4 +52,22 @@ public class Com0comParserTests
 
         Assert.Empty(pairs);
     }
+
+    [Fact]
+    public void RegistryPairs_HiddenEndWithoutStoredSettingsIsStillListed()
+    {
+        // As com0com 2.2.2.0 leaves it: only the visible end of pair 1 has settings, pair 0 has none at all.
+        var settings = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["CNCA1"] = new(StringComparer.OrdinalIgnoreCase) { ["PortName"] = "COM1" },
+        };
+
+        var pairs = Com0comDriver.BuildPairs(settings, new[] { "CNCA0", "CNCA1", "CNCB0", "CNCB1" });
+
+        Assert.Equal(new[] { 0, 1 }, pairs.Select(p => p.Index));
+        Assert.Null(pairs[0].PortNameA);
+        Assert.Equal("COM1", pairs[1].PortNameA);
+        Assert.Null(pairs[1].PortNameB);
+        Assert.Equal("CNCB1", pairs[1].OpenNameB);
+    }
 }

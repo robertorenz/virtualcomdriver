@@ -65,6 +65,15 @@ public static class PortDevices
         return result;
     }
 
+    /// <summary>Instance names of the devices under Enum\<paramref name="devicePath"/> that are present now.</summary>
+    public static List<string> PresentInstances(string devicePath)
+    {
+        using var key = OpenOrNull(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Enum\" + devicePath);
+        return (key?.GetSubKeyNames() ?? Array.Empty<string>())
+            .Where(instance => CM_Locate_DevNodeW(out _, $@"{devicePath}\{instance}", 0) == 0)
+            .ToList();
+    }
+
     private const uint DN_HAS_PROBLEM = 0x400;
 
     [System.Runtime.InteropServices.DllImport("cfgmgr32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

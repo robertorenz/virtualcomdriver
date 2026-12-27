@@ -18,6 +18,10 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
     public const string DownloadUrl = "https://sourceforge.net/projects/com0com/files/com0com/2.2.2.0/";
     private const string ServiceKey = @"SYSTEM\CurrentControlSet\Services\com0com";
     private const string ParametersKey = ServiceKey + @"\Parameters";
+    private const string PortDevicePath = @"COM0COM\PORT";
+
+    // The bus device is filed under its hardware ID or its setup class, depending on how it was installed.
+    private static readonly string[] BusDevicePaths = { @"ROOT\COM0COM", @"ROOT\CNCPORTS" };
 
     private readonly Func<string?> _pathOverride;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -79,7 +83,8 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
     {
         var driverFile = Path.Combine(Environment.SystemDirectory, "drivers", "com0com.sys");
         var version = File.Exists(driverFile) ? FileVersionInfo.GetVersionInfo(driverFile).FileVersion : null;
-        return DescribeBlock(PortDevices.ProblemCodes(@"ROOT\COM0COM"), version);
+        return DescribeBlock(
+            BusDevicePaths.SelectMany(PortDevices.ProblemCodes).ToList(), version);
     }
 
     internal static string? DescribeBlock(IReadOnlyCollection<int> problemCodes, string? version)
@@ -343,38 +348,48 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
         }
     }
 
-    [GeneratedRegex(@"^CNCA(\d+)$", RegexOptions.IgnoreCase)]
-    private static partial Regex PairKeyRegex();
+    [GeneratedRegex(@"^CNC([AB])(\d+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex PortKeyRegex();
 
     internal static IReadOnlyList<VirtualPairInfo> ReadPairsFromRegistry()
     {
+        var settings = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         using var root = Registry.LocalMachine.OpenSubKey(ParametersKey);
-        if (root is null)
+        foreach (var name in root?.GetSubKeyNames() ?? Array.Empty<string>())
         {
-            return Array.Empty<VirtualPairInfo>();
+            using var key = root!.OpenSubKey(name);
+            if (key is not null)
+            {
+                settings[name] = ReadValues(key);
+            }
         }
 
-        var result = new List<VirtualPairInfo>();
-        foreach (var name in root.GetSubKeyNames())
-        {
-            var match = PairKeyRegex().Match(name);
-            if (!match.Success)
+        return BuildPairs(settings, PortDevices.PresentInstances(PortDevicePath));
+    }
+
+    /// <summary>Combines the stored port settings with the port devices Windows has. com0com 2.2.2.0 stores no
+    /// settings for an end that keeps its default (hidden) name, so either source alone can miss a pair or an end.</summary>
+    /// <param name="settings">Stored settings per port, keyed CNCA1, CNCB1...</param>
+    /// <param name="devices">Port devices present in Windows (CNCA1, CNCB1...).</param>
+    internal static IReadOnlyList<VirtualPairInfo> BuildPairs(
+        IReadOnlyDictionary<string, Dictionary<string, string>> settings, IEnumerable<string> devices)
+    {
+        Dictionary<string, string> Settings(string port) =>
+            settings.GetValueOrDefault(port) ?? new(StringComparer.OrdinalIgnoreCase);
+
+        return settings.Keys.Concat(devices)
+            .Select(name => PortKeyRegex().Match(name))
+            .Where(match => match.Success)
+            .Select(match => int.Parse(match.Groups[2].Value))
+            .Distinct()
+            .OrderBy(index => index)
+            .Select(index => new VirtualPairInfo
             {
-                continue;
-            }
-
-            var index = int.Parse(match.Groups[1].Value);
-            using var a = root.OpenSubKey(name);
-            using var b = root.OpenSubKey($"CNCB{index}");
-            if (a is null || b is null)
-            {
-                continue;
-            }
-
-            result.Add(new VirtualPairInfo { Index = index, ParamsA = ReadValues(a), ParamsB = ReadValues(b) });
-        }
-
-        return result.OrderBy(p => p.Index).ToList();
+                Index = index,
+                ParamsA = Settings($"CNCA{index}"),
+                ParamsB = Settings($"CNCB{index}"),
+            })
+            .ToList();
     }
 
     private static Dictionary<string, string> ReadValues(RegistryKey key)
