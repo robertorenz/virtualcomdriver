@@ -62,12 +62,36 @@ public class Com0comParserTests
             ["CNCA1"] = new(StringComparer.OrdinalIgnoreCase) { ["PortName"] = "COM1" },
         };
 
-        var pairs = Com0comDriver.BuildPairs(settings, new[] { "CNCA0", "CNCA1", "CNCB0", "CNCB1" });
+        var pairs = Com0comDriver.BuildPairs(settings, new[] { 0, 1 });
 
         Assert.Equal(new[] { 0, 1 }, pairs.Select(p => p.Index));
         Assert.Null(pairs[0].PortNameA);
         Assert.Equal("COM1", pairs[1].PortNameA);
         Assert.Null(pairs[1].PortNameB);
         Assert.Equal("CNCB1", pairs[1].OpenNameB);
+    }
+
+    [Fact]
+    public void RegistryPairs_SettingsOfRemovedPairsAreIgnored()
+    {
+        var settings = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["CNCA1"] = new(StringComparer.OrdinalIgnoreCase) { ["PortName"] = "COM1" },
+            ["CNCA3"] = new(StringComparer.OrdinalIgnoreCase) { ["PortName"] = "COM7" },
+        };
+
+        var pair = Assert.Single(Com0comDriver.BuildPairs(settings, new[] { 3 }));
+
+        Assert.Equal("COM7", pair.PortNameA);
+    }
+
+    [Fact]
+    public void RemovingAPair_AlsoDeletesItsStoredSettings()
+    {
+        var script = string.Join("\n", Com0comDriver.RemoveCommands(@"C:\com0com\setupc.exe", new[] { 2 }));
+
+        Assert.Contains("\"C:\\com0com\\setupc.exe\" --silent remove 2", script);
+        Assert.Contains(@"delete ""HKLM\SYSTEM\CurrentControlSet\Services\com0com\Parameters\CNCA2"" /f", script);
+        Assert.Contains(@"\Parameters\CNCB2"" /f", script);
     }
 }

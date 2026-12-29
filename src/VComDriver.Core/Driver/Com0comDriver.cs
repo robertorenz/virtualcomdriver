@@ -182,8 +182,10 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
 
         var before = (await ListPairsAsync(ct)).Select(p => p.Index).ToHashSet();
 
-        var commands = requests
-            .Select(r => $"install {BuildParams(r.PortNameA, r.EmulateBaudRate)} {BuildParams(r.PortNameB, r.EmulateBaudRate)}")
+        // A new pair takes the lowest unused number, so clear what removed pairs left behind under it.
+        var commands = LeftoverSettings()
+            .Select(ForgetCommand)
+            .Concat(requests.Select(r => InstallCommand(setupc, r)))
             .ToList();
         var (exitCode, output) = await RunBatchAsync(setupc, commands, ct);
 
@@ -206,7 +208,7 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
             {
                 try
                 {
-                    await RunBatchAsync(setupc, fresh.Select(p => $"remove {p.Index}").ToList(), CancellationToken.None);
+                    await RunBatchAsync(setupc, RemoveCommands(setupc, fresh.Select(p => p.Index)), CancellationToken.None);
                 }
                 catch (DriverException)
                 {
@@ -224,7 +226,7 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
         {
             try
             {
-                await RunBatchAsync(setupc, matched.Select(p => $"remove {p.Index}").ToList(), CancellationToken.None);
+                await RunBatchAsync(setupc, RemoveCommands(setupc, matched.Select(p => p.Index)), CancellationToken.None);
             }
             catch (DriverException)
             {
@@ -267,7 +269,7 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
         }
 
         var setupc = RequireSetupc();
-        var (exitCode, output) = await RunBatchAsync(setupc, indexes.Select(i => $"remove {i}").ToList(), ct);
+        var (exitCode, output) = await RunBatchAsync(setupc, RemoveCommands(setupc, indexes), ct);
         if (exitCode != 0)
         {
             throw new DriverException("com0com could not remove the virtual ports.", output);
@@ -283,6 +285,26 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
         return emulateBaudRate ? text + ",EmuBR=yes" : text;
     }
 
+    // No --silent for install: with it, setupc quietly answers "no" to questions such as
+    // "COM2 is already logged as in use, use it anyway?" and leaves a half-made pair behind.
+    private static string InstallCommand(string setupc, PairRequest r) =>
+        $"\"{setupc}\" install {BuildParams(r.PortNameA, r.EmulateBaudRate)} {BuildParams(r.PortNameB, r.EmulateBaudRate)}\r\n" +
+        "if errorlevel 1 exit /b 1";
+
+    /// <summary>com0com 2.2.2.0 deletes the devices of a removed pair but keeps its settings, port names included.
+    /// Delete those too, so the names are free again.</summary>
+    internal static List<string> RemoveCommands(string setupc, IEnumerable<int> indexes) =>
+        indexes.SelectMany(i => new[]
+        {
+            $"\"{setupc}\" --silent remove {i}\r\nif errorlevel 1 exit /b 1",
+            ForgetCommand($"CNCA{i}"),
+            ForgetCommand($"CNCB{i}"),
+        }).ToList();
+
+    // Fails harmlessly when the end has no stored settings.
+    private static string ForgetCommand(string port) =>
+        $"\"%SystemRoot%\\System32\\reg.exe\" delete \"HKLM\\{ParametersKey}\\{port}\" /f >nul 2>&1";
+
     private async Task<(int ExitCode, string Output)> RunBatchAsync(string setupc, IReadOnlyList<string> commands, CancellationToken ct)
     {
         var toolDir = Path.GetDirectoryName(setupc)!;
@@ -297,11 +319,7 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
         sb.AppendLine($"cd /d \"{toolDir}\"");
         foreach (var command in commands)
         {
-            // No --silent for install: with it, setupc quietly answers "no" to questions such as
-            // "COM2 is already logged as in use, use it anyway?" and leaves a half-made pair behind.
-            var silent = command.StartsWith("install", StringComparison.OrdinalIgnoreCase) ? "" : "--silent ";
-            sb.AppendLine($"\"{setupc}\" {silent}{command}");
-            sb.AppendLine("if errorlevel 1 exit /b 1");
+            sb.AppendLine(command);
         }
         sb.AppendLine("exit /b 0");
         await File.WriteAllTextAsync(script, sb.ToString(), new UTF8Encoding(false), ct);
@@ -353,6 +371,41 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
 
     internal static IReadOnlyList<VirtualPairInfo> ReadPairsFromRegistry()
     {
+        var settings = ReadSettings();
+        return BuildPairs(settings, ExistingIndexes(settings.Keys));
+    }
+
+    /// <summary>Ports (CNCA1...) that still have stored settings although their pair was removed.</summary>
+    private static List<string> LeftoverSettings()
+    {
+        var ports = ReadSettings().Keys;
+        var existing = ExistingIndexes(ports);
+        return ports.Where(port => PairIndex(port) is { } index && !existing.Contains(index)).ToList();
+    }
+
+    /// <summary>Numbers of the pairs Windows has a device for, running or not.</summary>
+    private static HashSet<int> ExistingIndexes(IEnumerable<string> configuredPorts)
+    {
+        var ports = PortDevices.PresentInstances(PortDevicePath);
+
+        // A pair whose driver cannot start has no port devices, only its bus device, which holds the pair number.
+        var buses = BusDevicePaths
+            .SelectMany(path => PortDevices.PresentInstances(path)
+                .Select(instance => PortDevices.ReadParameter($@"{path}\{instance}", "PortNum") as int?))
+            .ToList();
+        if (buses.Contains(null))
+        {
+            ports.AddRange(configuredPorts); // unknown number: do not mistake its settings for a leftover
+        }
+
+        return ports.Select(PairIndex).Concat(buses).OfType<int>().ToHashSet();
+    }
+
+    private static int? PairIndex(string port) =>
+        PortKeyRegex().Match(port) is { Success: true } match ? int.Parse(match.Groups[2].Value) : null;
+
+    private static Dictionary<string, Dictionary<string, string>> ReadSettings()
+    {
         var settings = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         using var root = Registry.LocalMachine.OpenSubKey(ParametersKey);
         foreach (var name in root?.GetSubKeyNames() ?? Array.Empty<string>())
@@ -364,23 +417,21 @@ public sealed partial class Com0comDriver : IVirtualPortDriver
             }
         }
 
-        return BuildPairs(settings, PortDevices.PresentInstances(PortDevicePath));
+        return settings;
     }
 
-    /// <summary>Combines the stored port settings with the port devices Windows has. com0com 2.2.2.0 stores no
-    /// settings for an end that keeps its default (hidden) name, so either source alone can miss a pair or an end.</summary>
+    /// <summary>Describes the pairs that exist in Windows using the stored port settings. Settings alone do not make
+    /// a pair: com0com 2.2.2.0 keeps them after a pair is removed. It also stores none for an end that keeps its
+    /// default (hidden) name.</summary>
     /// <param name="settings">Stored settings per port, keyed CNCA1, CNCB1...</param>
-    /// <param name="devices">Port devices present in Windows (CNCA1, CNCB1...).</param>
+    /// <param name="existing">Numbers of the pairs that have a device in Windows.</param>
     internal static IReadOnlyList<VirtualPairInfo> BuildPairs(
-        IReadOnlyDictionary<string, Dictionary<string, string>> settings, IEnumerable<string> devices)
+        IReadOnlyDictionary<string, Dictionary<string, string>> settings, IEnumerable<int> existing)
     {
         Dictionary<string, string> Settings(string port) =>
             settings.GetValueOrDefault(port) ?? new(StringComparer.OrdinalIgnoreCase);
 
-        return settings.Keys.Concat(devices)
-            .Select(name => PortKeyRegex().Match(name))
-            .Where(match => match.Success)
-            .Select(match => int.Parse(match.Groups[2].Value))
+        return existing
             .Distinct()
             .OrderBy(index => index)
             .Select(index => new VirtualPairInfo

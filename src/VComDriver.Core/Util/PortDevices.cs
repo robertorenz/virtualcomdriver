@@ -74,6 +74,13 @@ public static class PortDevices
             .ToList();
     }
 
+    /// <summary>A value from the device's "Device Parameters" key, or null if it has none.</summary>
+    public static object? ReadParameter(string instanceId, string name)
+    {
+        using var key = OpenOrNull(Registry.LocalMachine, $@"SYSTEM\CurrentControlSet\Enum\{instanceId}\Device Parameters");
+        return key?.GetValue(name);
+    }
+
     private const uint DN_HAS_PROBLEM = 0x400;
 
     [System.Runtime.InteropServices.DllImport("cfgmgr32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
